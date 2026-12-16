@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+tests/run/
+tests/tiny_model/
+tests/fake_server.log
+runs/
+qg_run/
+.env
+.DS_Store

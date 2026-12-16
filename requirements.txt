@@ -1,0 +1,14 @@
+# Install vLLM FIRST (it pins its own PyTorch), then the rest:
+#   pip install vllm
+#   pip install -r requirements.txt
+nvidia-modelopt[hf]
+transformers
+peft
+datasets
+accelerate
+huggingface_hub
+httpx
+pyyaml
+matplotlib
+pytest
+aiohttp

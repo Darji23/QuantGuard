@@ -1,0 +1,17 @@
+# CPU smoke test: tiny random model, synthetic data, stub vLLM, fake servers. Checks plumbing, not quality.
+run_dir: tests/run
+model: {base_id: tests/tiny_model, dtype: float32}
+data: {source: synthetic, n_train: 48, n_calib: 16, n_qad_pool: 24, n_dev: 8, n_test: 16, max_prompt_tokens: 1024,
+       wikitext_seqs: 4, wikitext_len: 64}
+finetune: {batch_size: 8, epochs: 1, log_every: 2, max_len: 1024}
+eval: {gen_batch: 8, max_new_tokens: 24, kl_batch: 4}
+# NVFP4 fake-quant in ModelOpt needs CUDA, so the CPU smoke test uses fp8 (and checks that nvfp4 fails cleanly)
+quantize: {formats: [fp8, int4_awq, nvfp4], export: [fp8, nvfp4], calib_batch: 1}
+repair: {format: fp8, sources: [generic, domain, mined, parasail], steps: 3, batch_size: 2, seq_len: 1024, log_every: 1}
+real: {max_model_len: 2048}
+kvcache: {checkpoint: ft_bf16, dtypes: [auto, fp8, nvfp4], lengths: [300, 700], traces_per_length: 3,
+          max_model_len: 4096}
+bench: {concurrency: [1, 4], requests_per_level: 6, max_tokens: 16, port: 8011}
+parasail: {api_base: "http://localhost:8765/v1", control_base: "http://localhost:8765/api/v1",
+           n_generated_prompts: 6, gen_concurrency: 3, startup_minutes: 2, test_minutes: 5, poll_seconds: 0.2, eval_n: 8,
+           bench_concurrency: [1, 2], bench_requests_per_level: 4}

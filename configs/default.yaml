@@ -1,0 +1,60 @@
+# QuantGuard default run: Qwen3-1.7B fine-tuned on xLAM tool calling, on a Colab G4 (RTX PRO 6000 Blackwell, 96 GB).
+# Every key is optional; missing keys use quantguard/config.py DEFAULTS. Override from the CLI with --set a.b=value.
+
+run_dir: /content/qg_run          # point this at Google Drive to keep results across Colab sessions
+
+model:
+  base_id: Qwen/Qwen3-1.7B        # Qwen/Qwen3-4B also works (QAD needs ~60 GB at 4B)
+  dtype: bfloat16
+
+data:
+  source: xlam                    # needs a Hugging Face token with the xLAM terms accepted; or: synthetic
+  xlam_id: Salesforce/xlam-function-calling-60k
+  max_prompt_tokens: 896
+  n_train: 6000
+  n_calib: 256
+  n_qad_pool: 1200
+  n_dev: 300                      # choices between configs are made here ...
+  n_test: 1000                    # ... and only reported here (half of it uses functions never seen in training)
+  holdout_tool_frac: 0.10
+  seed: 0
+
+finetune:
+  epochs: 1
+  batch_size: 8
+  lr: 2.0e-4
+  lora_r: 16
+
+quantize:
+  formats: [fp8, nvfp4, int4_awq]
+  export: [fp8, nvfp4]            # int4_awq is evaluated in simulation only (see README)
+
+repair:
+  format: nvfp4
+  sources: [generic, domain, mined]
+  steps: 300
+  batch_size: 4
+  seq_len: 1280
+  lr: 1.0e-5
+
+kvcache:
+  checkpoint: ft_bf16
+  dtypes: [auto, fp8, nvfp4]
+  lengths: [4000, 12000, 28000]
+  traces_per_length: 30
+
+bench:
+  concurrency: [1, 4, 16, 32, 64]
+  requests_per_level: 64          # at least; a level always runs 8 x concurrency requests
+  max_tokens: 64
+
+parasail:
+  prompt_model: parasail-mistralaimistral-nemo   # cheap serverless model for generating unlabeled prompts
+  n_generated_prompts: 1000
+  max_total_dollars: 15.0         # hard cap for everything together (also a constant in budget.py)
+  balance_floor_dollars: 5.5      # Parasail recharges the card when credit falls to $5: always stop before that
+  max_dollars: 3.5                # worst case for one deployment
+  startup_minutes: 25
+  test_minutes: 22
+  bench_concurrency: [1, 8, 32]
+  bench_requests_per_level: 64
