@@ -294,7 +294,8 @@ class LocalServer:
         url, t0 = f"http://127.0.0.1:{self.port}/v1", time.time()
         while time.time() - t0 < timeout:
             if self.proc.poll() is not None:
-                raise RuntimeError(f"vllm serve exited early, see {self.log_path}")
+                tail = "\n".join(self.log_path.read_text(errors="replace").splitlines()[-30:])
+                raise RuntimeError(f"vllm serve exited early. Last lines of {self.log_path}:\n{tail}")
             try:
                 r = httpx.get(f"{url}/models", timeout=2)
                 if r.status_code == 200:
