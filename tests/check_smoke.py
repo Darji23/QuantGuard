@@ -20,7 +20,12 @@ need({"real_ft_bf16", "real_fp8"} <= set(R) and "error" not in R["real_fp8"], "r
 need(R["real_ft_bf16"]["general"]["top1_agree_vs_hf_bf16"] == 1.0, "HF vs vLLM agreement is 100% for a faithful engine")
 need("error" in R["kvcache"]["dtypes"]["nvfp4"] and "accuracy" in R["kvcache"]["dtypes"]["fp8"],
      "an unsupported KV dtype is recorded without stopping the others")
-b = R["bench_local_fp8_kv-auto"]
+names = ("ft_bf16", "fp8_ct", "int4_awq", "int4_gptq", "base")
+need(all("bfcl" in R[f"real_{n}"] and "dev_toolcall" in R[f"real_{n}"] for n in names), "base, BF16, FP8 and both INT4 "
+     "checkpoints answered test, dev and BFCL")
+meta = json.loads((run / "data" / "splits_meta.json").read_text())["info"]
+need(meta["sizes"]["bfcl"] == 6 and meta["sizes"]["train"] > 48, "n_train: all uses everything that is left")
+b = R["bench_local_fp8_ct_kv-auto"]
 need([r["requests"] for r in b["sweep"]] == [8, 32] and not any(r["errors"] for r in b["sweep"]), "local load test")
 p = R["parasail_fp8_h100"]
 need(p["stop_confirmed"] is True and "error" not in p, "deployment was confirmed stopped")
@@ -30,5 +35,6 @@ need([e["state"] for e in L["entries"]].count("closed") == len(L["entries"]) == 
 text = "".join(f.read_text() for f in (run / "results").glob("*.json"))
 need("test-key" not in text and "read-only-token" not in text, "no secrets in the results")
 rep = (run / "report" / "REPORT.md").read_text()
-need("Plumbing test only" in rep and "adjusted p" in rep and "leakage controls" in rep, "report is complete")
+need("Plumbing test only" in rep and "adjusted p" in rep and "leakage controls" in rep
+     and "Second test: BFCL" in rep and "does the method matter" in rep, "report is complete")
 need("Ignored results" not in rep, "no stale results in the report")

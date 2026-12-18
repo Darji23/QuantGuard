@@ -1,9 +1,9 @@
 # CPU smoke test: tiny random model, synthetic data, stub vLLM, fake servers. Checks plumbing, not quality.
 run_dir: tests/run
 model: {base_id: tests/tiny_model, dtype: float32}
-data: {source: synthetic, n_train: 48, n_calib: 16, n_qad_pool: 24, n_dev: 8, n_test: 16, max_prompt_tokens: 1024,
+data: {source: synthetic, n_train: all, n_calib: 16, n_qad_pool: 24, n_dev: 8, n_test: 16, max_prompt_tokens: 1024,
        wikitext_seqs: 4, wikitext_len: 64}
-finetune: {batch_size: 8, epochs: 1, log_every: 2, max_len: 1024}
+finetune: {batch_size: 8, epochs: 1, log_every: 2, max_len: 1024, save_every: 2, eval_base: true, eval_after: true}
 eval: {gen_batch: 8, max_new_tokens: 24, kl_batch: 4}
 # NVFP4 fake-quant in ModelOpt needs CUDA, so the CPU smoke test uses fp8 (and checks that nvfp4 fails cleanly)
 quantize: {formats: [fp8, int4_awq, nvfp4], export: [fp8, nvfp4], calib_batch: 1}

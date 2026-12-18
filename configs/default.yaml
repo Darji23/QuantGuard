@@ -1,7 +1,7 @@
-# QuantGuard default run: Qwen3-1.7B fine-tuned on xLAM tool calling, on a Colab G4 (RTX PRO 6000 Blackwell, 96 GB).
+# QuantGuard default run: Qwen3-1.7B fine-tuned on xLAM tool calling, on a Colab L4 (24 GB).
 # Every key is optional; missing keys use quantguard/config.py DEFAULTS. Override from the CLI with --set a.b=value.
 
-run_dir: /content/qg_run          # point this at Google Drive to keep results across Colab sessions
+run_dir: /content/qg_full         # point this at Google Drive to keep results across Colab sessions
 
 model:
   base_id: Qwen/Qwen3-1.7B        # Qwen/Qwen3-4B also works (QAD needs ~60 GB at 4B)
@@ -11,12 +11,13 @@ data:
   source: xlam                    # needs a Hugging Face token with the xLAM terms accepted; or: synthetic
   xlam_id: Salesforce/xlam-function-calling-60k
   max_prompt_tokens: 896
-  n_train: 6000
+  n_train: all                    # every example left after the leakage rules; or a number
   n_calib: 256
   n_qad_pool: 1200
-  n_dev: 300                      # choices between configs are made here ...
-  n_test: 1000                    # ... and only reported here (half of it uses functions never seen in training)
+  n_dev: 500                      # choices between configs are made here ...
+  n_test: 2000                    # ... and only reported here (half of it uses functions never seen in training)
   holdout_tool_frac: 0.10
+  bfcl: true                      # second test: 1,000 BFCL v3 questions, never trained on
   seed: 0
 
 finetune:
@@ -24,12 +25,13 @@ finetune:
   batch_size: 8
   lr: 2.0e-4
   lora_r: 16
+  save_every: 200                 # steps between saves; an interrupted run continues from the last one
 
 quantize:
-  formats: [fp8, nvfp4, int4_awq]
-  export: [fp8, nvfp4]            # int4_awq is evaluated in simulation only (see README)
+  formats: [nvfp4]                # simulated accuracy only. Served: FP8, INT4-AWQ, INT4-GPTQ (scripts/quantize_llmcompressor.py)
+  export: []
 
-repair:
+repair:                           # optional; needs about 50-60 GB of GPU memory
   format: nvfp4
   sources: [generic, domain, mined]
   steps: 300
@@ -39,7 +41,7 @@ repair:
 
 kvcache:
   checkpoint: ft_bf16
-  dtypes: [auto, fp8, nvfp4]
+  dtypes: [auto, fp8]
   lengths: [4000, 12000, 28000]
   traces_per_length: 30
 

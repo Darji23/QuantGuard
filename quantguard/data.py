@@ -150,9 +150,60 @@ def load_synthetic(n, seed=0):
 
 
 # ---------------------------------------------------------------------------
+# Second test: BFCL v3, single-turn Python categories (an independent dataset, never trained on)
+# ---------------------------------------------------------------------------
+BFCL_FILES = ("simple", "multiple", "parallel", "parallel_multiple")
+_BFCL_TYPES = {"string": "str", "integer": "int", "boolean": "bool", "array": "list", "tuple": "list"}
+
+
+def _bfcl_param(p, required):
+    """One BFCL parameter in the style xLAM uses ("type": "int, optional"), so that the prompt format is the same."""
+    out = {"description": p.get("description", ""),
+           "type": _BFCL_TYPES.get(p.get("type"), p.get("type", "str")) + ("" if required else ", optional")}
+    for k, v in p.items():
+        if k not in ("type", "description", "optional", "properties", "required"):
+            out[k] = v
+    if "properties" in p:
+        out["properties"] = {k: _bfcl_param(v, k in p.get("required", [])) for k, v in p["properties"].items()}
+    return out
+
+
+def bfcl_example(question, answer, category):
+    tools = [{"name": f["name"], "description": f.get("description", ""),
+              "parameters": {k: _bfcl_param(p, k in f["parameters"].get("required", []))
+                             for k, p in f["parameters"]["properties"].items()}} for f in question["function"]]
+    return {"id": f"bfcl-{question['id']}", "query": question["question"][0][0]["content"], "tools": tools,
+            "answers": [], "accept": answer["ground_truth"], "slice": category.replace("_", " ")}
+
+
+def load_bfcl(dataset_id, revision):
+    from huggingface_hub import hf_hub_download
+    out = []
+    for cat in BFCL_FILES:
+        q, a = (load_jsonl(hf_hub_download(dataset_id, f"{folder}BFCL_v3_{cat}.json", repo_type="dataset",
+                                           revision=revision)) for folder in ("", "possible_answer/"))
+        gold = {x["id"]: x for x in a}
+        out += [bfcl_example(x, gold[x["id"]], cat) for x in q]
+    return out
+
+
+def synthetic_bfcl():
+    """A few BFCL-shaped records, for the smoke test."""
+    fn = {"name": "area.rectangle", "description": "Area of a rectangle", "parameters": {
+        "type": "dict", "required": ["width", "height"], "properties": {
+            "width": {"type": "integer", "description": "Width"}, "height": {"type": "integer", "description": "Height"},
+            "unit": {"type": "string", "description": "Unit"}}}}
+    return [bfcl_example({"id": f"simple_{i}", "question": [[{"role": "user", "content": f"rectangle {w} size please"}]],
+                          "function": [fn]},
+                         {"ground_truth": [{"area.rectangle": {"width": [i], "height": [2], "unit": ["m", ""]}}]}, "simple")
+            for i, w in enumerate(("red", "blue", "green", "black", "white", "grey"))]
+
+
+# ---------------------------------------------------------------------------
 # Splits
 # ---------------------------------------------------------------------------
 SPLITS = ["train", "calib", "qad_pool", "dev", "test"]
+FILES = SPLITS + ["bfcl"]                # everything that is frozen together
 UNLABELED = ("calib", "qad_pool")        # their gold answers are deleted before anything is saved
 
 
@@ -186,16 +237,21 @@ def build_splits(cfg, tok, render_fn):
     - no train / calib / qad_pool query is a near-duplicate of a dev or test query, nor dev of test;
     - a share of FUNCTIONS is held out: they appear only in the "unseen" half of test, never in any other split, not
       even in a list of available tools. The report scores seen and unseen functions separately;
-    - calib and qad_pool lose their gold answers here, so no later stage can use them.
+    - calib and qad_pool lose their gold answers here, so no later stage can use them;
+    - the second test (BFCL) is protected in the same way: no other split has a near-duplicate of one of its queries.
+    data.n_train = "all" trains on every example that is left after these rules.
     """
     d = cfg["data"]
-    sizes = {k: d[f"n_{k}"] for k in SPLITS}
-    need = sum(sizes.values())
+    use_all = d["n_train"] == "all"
+    sizes = {k: d[f"n_{k}"] for k in SPLITS if not (use_all and k == "train")}
+    need = sum(sizes.values()) * (2 if use_all else 1)       # with "all", keep at least about half for training
     if d["source"] == "xlam":
         rows = load_xlam(d["xlam_id"], d.get("xlam_revision"))
+        bfcl = load_bfcl(d["bfcl_id"], d["bfcl_revision"]) if d["bfcl"] else []
     elif d["source"] == "synthetic":
         print("[data] NOTE: synthetic data is for checking the plumbing only; do not report quality numbers from it")
         rows = load_synthetic(4000, d["seed"])
+        bfcl = synthetic_bfcl() if d["bfcl"] else []
     else:
         raise ValueError(f"unknown data.source {d['source']}")
     n_raw = len(rows)
@@ -210,6 +266,8 @@ def build_splits(cfg, tok, render_fn):
         sizes = {k: max(1, int(v * scale)) for k, v in sizes.items()}
         print(f"[data] only {len(rows)} unique queries for {need} wanted; split sizes scaled down to {sizes}")
 
+    if use_all:
+        sizes["train"] = float("inf")
     held = _held_out_functions(rows, d["holdout_tool_frac"] if d["source"] == "xlam" else 0.0, d["seed"])
 
     def n_tok(text):
@@ -220,16 +278,19 @@ def build_splits(cfg, tok, render_fn):
             return False
         return not labelled or n_tok(serialize_calls(ex["answers"])[0]) <= d["max_answer_tokens"]
 
-    unseen, seen = [], []
+    unseen, seen, mixed = [], [], 0
     for ex in rows:
         gold = {a["name"] for a in ex["answers"]}
         if gold and gold <= held:
             unseen.append(ex)
         elif not held & (gold | {t["name"] for t in ex["tools"]}):
-            seen.append(ex)                       # examples that mix held-out and normal functions are dropped
+            seen.append(ex)
+        else:
+            mixed += 1                            # examples that mix held-out and normal functions are dropped
 
     out = {k: [] for k in SPLITS}
-    protected = []                                # word sets of dev / test queries
+    out["bfcl"] = bfcl
+    protected = [frozenset(norm_query(ex["query"]).split()) for ex in bfcl]      # + dev and test queries, below
     n_unseen = sizes["test"] // 2 if held else 0
     for ex in unseen:
         if len(out["test"]) >= n_unseen:
@@ -237,7 +298,7 @@ def build_splits(cfg, tok, render_fn):
         if fits(ex, True):
             out["test"].append({**ex, "slice": "unseen functions"})
             protected.append(frozenset(norm_query(ex["query"]).split()))
-    dropped, order, k = 0, ["test", "dev", "train", "calib", "qad_pool"], 0
+    dropped, too_long, order, k = 0, 0, ["test", "dev", "calib", "qad_pool", "train"], 0
     for ex in seen:
         while k < len(order) and len(out[order[k]]) >= sizes[order[k]]:
             k += 1
@@ -249,24 +310,30 @@ def build_splits(cfg, tok, render_fn):
             dropped += 1
             continue
         if not fits(ex, name not in UNLABELED):
+            too_long += 1
             continue
         if name == "test":
             ex = {**ex, "slice": "seen functions"} if held else ex
         if name in ("test", "dev"):
             protected.append(words)
         out[name].append({**ex, "answers": []} if name in UNLABELED else ex)
-    short = {n: (len(out[n]), sizes[n]) for n in SPLITS if len(out[n]) < 0.9 * sizes[n]}
+    short = {n: (len(out[n]), sizes[n]) for n in SPLITS
+             if len(out[n]) < (1 if sizes[n] == float("inf") else 0.9 * sizes[n])}
     if short:
         raise SystemExit(f"[data] not enough clean examples (got, wanted): {short}. Lower the data.n_* sizes.")
     random.Random(d["seed"] + 1).shuffle(out["test"])      # so the first n test examples are a fair sample
     info = {"raw_rows": n_raw, "unique_queries": len(rows), "near_duplicates_dropped": dropped,
-            "held_out_functions": len(held), "sizes": {n: len(v) for n, v in out.items()}}
+            "held_out_functions": len(held), "held_out_rows": len(unseen) + mixed, "too_long": too_long,
+            "bfcl_functions_also_in_train": len({t["name"] for ex in bfcl for t in ex["tools"]}
+                                                & {t["name"] for ex in out["train"] for t in ex["tools"]}),
+            "sizes": {n: len(v) for n, v in out.items()}}
     check_splits(out, d["near_dup_jaccard"])
     return out, info
 
 
 def check_splits(splits, thresh):
     """Independent leakage check, run on every build. Raises if any rule above is broken."""
+    splits = {"bfcl": [], **splits}
     keys = {k: {norm_query(ex["query"]) for ex in v} for k, v in splits.items()}
     words = {k: [frozenset(q.split()) for q in v] for k, v in keys.items()}
     for i, a in enumerate(SPLITS):
@@ -274,7 +341,7 @@ def check_splits(splits, thresh):
             if keys[a] & keys[b]:
                 raise AssertionError(f"leak: {a} and {b} share queries")
     for k in SPLITS:
-        for target in ("dev", "test"):
+        for target in ("dev", "test", "bfcl"):
             if k not in ("test", target) and any(_too_similar(w, words[target], thresh) for w in words[k]):
                 raise AssertionError(f"leak: {k} has near-duplicates of {target}")
     unseen = {a["name"] for ex in splits["test"] if ex.get("slice") == "unseen functions" for a in ex["answers"]}

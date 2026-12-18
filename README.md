@@ -4,27 +4,22 @@
 
 A customer fine-tunes an LLM for one skill (here: tool calling) and wants to serve it cheaply. QuantGuard:
 
-1. builds that **customer checkpoint** (LoRA fine-tune of Qwen3-1.7B on xLAM function calling),
-2. quantizes it to **FP8, NVFP4 and INT4-AWQ** with NVIDIA ModelOpt and measures **skill damage vs general damage**,
-   down to *which answer tokens break first* (JSON syntax, function names, argument keys, strings, numbers),
-3. **repairs** it with **QAD** (quantization-aware distillation) using only **unlabeled** data, comparing
-   generic text, domain prompts, label-free **mined failures**, and prompts generated on Parasail,
-4. checks the exported checkpoints on **real vLLM kernels** (and that BF16 behaves the same in vLLM as in HF),
-5. tests **FP8 / NVFP4 KV cache** on long multi-turn agent traces (does the model still recall a tool result from
-   many turns ago?),
-6. **load-tests** the checkpoints locally and on **Parasail dedicated GPUs** (TTFT, TPOT, p99, $/1M tokens),
-   with a hard spending cap,
-7. writes everything to `report/REPORT.md` with charts.
+1. builds that **customer checkpoint**: a LoRA fine-tune of Qwen3-1.7B on all usable xLAM function-calling examples,
+2. makes real **FP8, INT4-AWQ and INT4-GPTQ** checkpoints with llm-compressor,
+3. measures in **vLLM** what each one does to the skill, on held-out xLAM questions (half of them with functions never seen in
+   training) and on a second, independent test (**BFCL**), always compared with **BF16** on the same questions,
+4. tests an **FP8 KV cache** on long multi-turn agent traces,
+5. **load-tests** every checkpoint, and confirms the result on **Parasail dedicated GPUs** with a hard spending cap,
+6. writes everything to `report/REPORT.md` with charts, confidence intervals and paired significance tests.
 
-```
-customer checkpoint ──► PTQ (fp8 / nvfp4 / int4_awq) ──► skill vs general damage, token-role KL
-        │                         │
-        │                         └──► QAD repair (generic | domain | mined | parasail prompts) ──► export
-        ▼
-  real vLLM kernels ◄── exported checkpoints ──► KV-cache test (auto | fp8 | nvfp4)
-        │
-        └──► load test: local vllm serve + Parasail dedicated ──► $/1M tokens ──► REPORT.md
-```
+| Version | Weights / activations | How it is measured |
+|---|---|---|
+| **BF16** (baseline) | 16 / 16 bit | vLLM |
+| **FP8** (`fp8_ct`) | 8 / 8 bit | vLLM |
+| **INT4-AWQ**, **INT4-GPTQ** (W4A16) | 4 / 16 bit | vLLM; same format, tool and calibration data, so only the method differs |
+| NVFP4 | 4 / 4 bit | simulated accuracy only (native kernels need an NVIDIA Blackwell GPU) |
+
+Optional, for a format that loses accuracy: **repair** by quantization-aware distillation on unlabeled data (`repair`).
 
 ## Repository layout
 
@@ -44,66 +39,46 @@ customer checkpoint ──► PTQ (fp8 / nvfp4 / int4_awq) ──► skill vs ge
 | `quantguard/parasail.py`, `parasail_api.py` | Parasail: free checks, push to HF, deploy → test → confirmed stop |
 | `quantguard/budget.py`, `watchdog.py` | the hard spending cap, and the process that stops a deployment if the program dies |
 | `quantguard/report.py` | stage 7: `report/REPORT.md` + charts |
-| `configs/default.yaml` | the full run (Qwen3-1.7B, Colab G4) |
-| `notebooks/QuantGuard_Colab_G4.ipynb` | runs everything on Colab, cell by cell |
-| `scripts/fp8_llmcompressor.py` | optional FP8 checkpoint in compressed-tensors format (Parasail's FP8 guide) |
+| `configs/default.yaml` | the full run (Qwen3-1.7B, Colab L4) |
+| `notebooks/QuantGuard_Colab.ipynb` | runs everything on Colab, cell by cell |
+| `scripts/quantize_llmcompressor.py` | makes the served checkpoints: FP8, INT4-AWQ, INT4-GPTQ |
 | `tests/` | CPU smoke test with a tiny random model, stub vLLM and fake servers |
 | `RUNBOOK.md`, `FAILURES.md` | how to deploy the next checkpoint; your log of what broke |
 
 ## What you need
 
-- **Google Colab with a G4 runtime** (RTX PRO 6000 Blackwell, 96 GB). NVFP4 runs natively only on Blackwell.
-  An A100 or L4 works for everything except native NVFP4 (vLLM falls back to slower kernels, and the report flags it).
+- **Google Colab with an L4** (24 GB): native BF16 and FP8, and vLLM's INT4 kernels. Not a T4 (no BF16) or A100 (no FP8).
+  Only the optional `repair` stage needs more memory (about 50-60 GB).
 - **Hugging Face token** with the [xLAM dataset](https://huggingface.co/datasets/Salesforce/xlam-function-calling-60k)
   terms accepted (open the page while logged in and click "Agree"). The token also needs **write** access if you
   push checkpoints for Parasail.
 - **Hugging Face read-only token** (`HF_READ_TOKEN`) for the Parasail steps.
 - **Parasail API key** (https://www.saas.parasail.io/keys) for the Parasail steps.
 
-## How to run (Colab G4)
+## How to run (Colab L4)
 
-The easiest path is the notebook: upload `QuantGuard.zip` to Colab, open `notebooks/QuantGuard_Colab_G4.ipynb`
-and run the cells in order. The same steps as commands:
+Open `notebooks/QuantGuard_Colab.ipynb` in Colab (File > Open notebook > GitHub) and run the cells in order. The same steps as
+commands:
 
 ```bash
-# 0. install (vLLM first: it brings its own PyTorch), then restart the Colab session once
-pip install vllm
-pip install "nvidia-modelopt[hf]" peft datasets accelerate httpx pyyaml
-cd /content/quantguard
-export HF_TOKEN=...            # Colab: from the Secrets panel
-export HF_READ_TOKEN=...       # separate, read-only: the one Parasail gets
-export PARASAIL_API_KEY=...
+pip install vllm && pip install "nvidia-modelopt[hf]" peft datasets accelerate httpx pyyaml       # then restart the session
+export HF_TOKEN=... QG_RUN_DIR=/content/drive/MyDrive/qg_full
 
-# 1. data + customer checkpoint                                   (~30 min)
-python -m quantguard prepare
-python -m quantguard finetune
+python -m quantguard prepare                                    # data splits + BFCL, leak-checked
+python -m quantguard finetune                                   # hours; run it again after a disconnect and it continues
+python -m quantguard realcheck --checkpoints base ft_bf16       # did fine-tuning work?
 
-# 2. PTQ: fp8, nvfp4, int4_awq + export fp8/nvfp4                 (~20 min)
-python -m quantguard ptq
-
-# 3. QAD repair: generic, domain, mined                            (~60 min)
-python -m quantguard repair --sources generic domain mined
-
-# deployable FP8 in the format Parasail documents (separate environment, see the script)
-python scripts/fp8_llmcompressor.py <run_dir>/ckpt/ft_bf16 <run_dir>/ckpt/fp8_ct
-
-# 4-5. real kernels and KV cache in vLLM                           (~30 min)
-python -m quantguard realcheck
+python -m quantguard calib                                      # unlabeled calibration data for AWQ and GPTQ
+for m in fp8 awq gptq; do /content/llmc/bin/python scripts/quantize_llmcompressor.py $m $QG_RUN_DIR; done   # own environment
+python -m quantguard realcheck --checkpoints fp8_ct int4_awq int4_gptq
+python -m quantguard ptq                                        # NVFP4, simulated
 python -m quantguard kvcache
-
-# 6. local load tests on the G4 (one server at a time)             (~15 min)
-python -m quantguard bench --ckpt ft_bf16 --with-eval
-python -m quantguard bench --ckpt fp8 --with-eval
-python -m quantguard bench --ckpt nvfp4 --with-eval
-python -m quantguard bench --ckpt fp8_ct --with-eval
-
-# 7. report
-python -m quantguard report        # -> <run_dir>/report/REPORT.md
+for c in ft_bf16 fp8_ct int4_awq int4_gptq; do python -m quantguard bench --ckpt $c --with-eval; done
+python -m quantguard report                                     # -> <run_dir>/report/REPORT.md
 ```
 
-Times are rough estimates for Qwen3-1.7B on a G4. Every stage saves its results to `<run_dir>/results/*.json`,
-so you can stop and continue in a new session. Point `run_dir` at Google Drive (the notebook shows how) so a
-Colab reset doesn't wipe the checkpoints.
+Every stage saves its results to `<run_dir>/results/*.json`, so you can stop and continue in a new session. Keep `run_dir` on
+Google Drive. Training saves its state every 200 steps.
 
 Override any config value from the command line, for example a quick test run:
 `python -m quantguard --set eval.limit=100 --set repair.steps=100 repair --sources domain`.
@@ -112,7 +87,10 @@ Options go before the command. Data splits are frozen per `run_dir`: changing a 
 ## Data rules
 
 - Every query is used once. Case, punctuation and numbers are ignored when looking for repeats.
-- Training, calibration and repair queries that closely resemble a dev or test query are dropped (word overlap >= 0.8).
+- Training, calibration and repair queries that closely resemble a dev, test or BFCL query are dropped (word overlap >= 0.8).
+- Training uses **every** example that is left after these rules and the splits below. The report lists how many rows each rule
+  removed.
+- BFCL is protected too: no training query resembles one of its 1,000 questions.
 - 10% of the functions are held out. They appear only in the "unseen functions" half of test, not even as an available
   tool elsewhere. Seen and unseen accuracy are reported separately.
 - Calibration and repair never see gold answers: those are deleted from their splits, and the BF16 model's own answers
@@ -176,13 +154,13 @@ token in the URL. Revoke it afterwards.
 
 | Section | The question it answers |
 |---|---|
-| 1. Customer checkpoint | Did the fine-tune actually teach the skill? (base vs fine-tuned exact-call accuracy) |
-| 2. Skill vs general | Does the skill drop faster than general ability? (paired change in exact calls, next to general KL) |
-| 2. Token roles | Which tokens break first: syntax, function names, argument keys, strings, numbers? |
-| 3. QAD sources | Which **unlabeled** data repairs the skill best for the same training budget? |
-| 4. Real kernels | Do real FP8/NVFP4 kernels match the simulation? Did anything fall back to Marlin / emulation? Does BF16 in vLLM match HF? |
-| 5. KV cache | Does an FP8 / NVFP4 KV cache lose early tool results in long traces, and how much more context fits? |
-| 6. Serving | Throughput, TTFT and TPOT (p50 / p95 / p99) under concurrency, and $/1M output tokens |
+| Data and leakage controls | Which rows were used, which were not, and why |
+| 1. Customer checkpoint | Did fine-tuning teach the skill, also for unseen functions and on BFCL? |
+| 2. Simulated quality | What would NVFP4 do to the skill, and which tokens break first? |
+| 3. QAD sources (optional) | Which **unlabeled** data repairs the skill best? |
+| 4. Real low-bit checkpoints | Size and accuracy of FP8, INT4-AWQ and INT4-GPTQ against BF16 on two tests. Does the INT4 method matter? Does BF16 in vLLM match Hugging Face? |
+| 5. KV cache | Does an FP8 KV cache lose early tool results in long traces, and how much more context fits? |
+| 6. Serving | Throughput, TTFT and TPOT (p50 / p95 / p99) under concurrency, and cost when a GPU price is given |
 | 7. Endpoint checks | Does the server's chat template give the same answers as the template we trained with? |
 | 8. Parasail | Startup time, minutes billed and approximate cost per deployment |
 
@@ -197,8 +175,9 @@ ModelOpt needs CUDA, so on CPU that format fails cleanly and the run continues.
 
 ## Notes and limits
 
-- **INT4-AWQ** is evaluated in simulation only. ModelOpt's INT4-AWQ export targets TensorRT-LLM; serving it in vLLM
-  needs a GPTQ/AWQ checkpoint from another tool.
+- **BFCL** scores use our implementation of its single-turn rules and our own prompt format. They are for comparing these
+  checkpoints with each other, not with the official leaderboard.
+- **Speed numbers** belong to the GPU they were measured on. The report names it; don't compare across GPUs.
 - **KV cache** uses vLLM's runtime `kv_cache_dtype` without calibrated KV scales. `nvfp4` KV cache needs a recent vLLM
   on Blackwell; where it isn't supported the stage records the error and moves on.
 - **TTFT through Parasail includes network latency** from Colab to Parasail. Compare Parasail runs with each other,

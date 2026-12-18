@@ -21,14 +21,14 @@ def _ci(p, n):
     return f"{100 * p:.1f}% ({100 * lo:.1f}-{100 * hi:.1f})"
 
 
-def _compare(md, rows, base, base_name):
+def _compare(md, rows, base, base_name, field="toolcall", what="test examples"):
     """Paired comparison of every config with the same baseline on the same test examples."""
-    rows = [(label, v) for label, v in rows if len(v["toolcall"]["exact_vec"]) == len(base["exact_vec"])]
+    rows = [(label, v) for label, v in rows if field in v and len(v[field]["exact_vec"]) == len(base["exact_vec"])]
     if not rows:
         return
-    tests = [paired(base["exact_vec"], v["toolcall"]["exact_vec"]) for _, v in rows]
+    tests = [paired(base["exact_vec"], v[field]["exact_vec"]) for _, v in rows]
     adj = holm([t["p"] for t in tests])
-    md += [f"Change in exact calls compared with {base_name}, on the same {tests[0]['n']} test examples "
+    md += [f"Change in exact calls compared with {base_name}, on the same {tests[0]['n']} {what} "
            "(McNemar's exact test; p-values Holm-adjusted for the number of rows):", "",
            "| config | change | 95% interval | calls broken | calls fixed | adjusted p | conclusion |",
            "|---|---|---|---|---|---|---|"]
@@ -90,6 +90,11 @@ def run(cfg):
         md += ["> Ignored results from another checkpoint, split or setting: " + ", ".join(f"`{x}`" for x in stale), ""]
     md += ["## Data and leakage controls", "",
            f"- Split sizes: {info['sizes']}, from {info['raw_rows']} rows with {info['unique_queries']} unique queries.",
+           f"- Not used: {info['raw_rows'] - info['unique_queries']} repeats, {info['near_duplicates_dropped']} near-duplicates "
+           f"of evaluation queries, {info['too_long']} too long, and the {info['held_out_rows']} rows that touch a held-out "
+           "function (some of these form the unseen half of test).",
+           f"- BFCL is an independent second test. {info['bfcl_functions_also_in_train']} of its function names also occur in "
+           "the training data; its queries do not.",
            f"- Repeated queries are used once (case, punctuation and numbers ignored). {info['near_duplicates_dropped']} "
            "near-duplicates of dev / test queries were kept out of the other splits.",
            f"- {info['held_out_functions']} functions are held out: they appear only in the \"unseen functions\" part of "
@@ -98,19 +103,27 @@ def run(cfg):
            "- Choices are made on dev. Test is only reported.", ""]
 
     # 1. Fine-tune ---------------------------------------------------------------------------------
-    ft = R.get("finetune")
-    if ft:
+    ft = dict(R.get("finetune") or {})
+    for k, name in (("base", "real_base"), ("ft", "real_ft_bf16")):
+        if "toolcall" in R.get(name, {}):
+            ft[k] = R[name]                      # scored in vLLM, all test sets
+    if "base" in ft or "ft" in ft:
         md += ["## 1. The customer checkpoint (LoRA fine-tune for tool calling)", "",
-               "| model | valid JSON | right function | exact call (95% CI) | exact, seen functions | exact, unseen functions |",
-               "|---|---|---|---|---|---|"]
+               "| model | valid JSON | right function | exact call (95% CI) | exact, seen functions | exact, unseen functions | "
+               "BFCL exact (95% CI) |", "|---|---|---|---|---|---|---|"]
         for k in ("base", "ft"):
             if k in ft:
                 t = ft[k]["toolcall"]
                 md.append(f"| {'base' if k == 'base' else 'fine-tuned'} | {_pct(t['valid_json'])} | "
                           f"{_pct(t['name_acc'])} | {_ci(t['exact_acc'], t['n'])} | " +
                           " | ".join(_pct(t["slices"].get(x, {}).get("exact_acc"))
-                                     for x in ("seen functions", "unseen functions")) + " |")
+                                     for x in ("seen functions", "unseen functions")) +
+                          f" | {_ci(ft[k]['bfcl']['exact_acc'], ft[k]['bfcl']['n']) if 'bfcl' in ft[k] else '-'} |")
         md.append("")
+        if "base" in ft and "ft" in ft:
+            _compare(md, [("fine-tuned", ft["ft"])], ft["base"]["toolcall"], "the base model")
+            if "bfcl" in ft["base"]:
+                _compare(md, [("fine-tuned", ft["ft"])], ft["base"]["bfcl"], "the base model", "bfcl", "BFCL questions")
 
     # 2. PTQ + 3. QAD (simulated) -----------------------------------------------------------------
     rows = [(k, v) for k, v in R.items() if k.startswith("ptq_") and "toolcall" in v] + \
@@ -178,24 +191,50 @@ def run(cfg):
             _compare(md, [(v["label"], v) for _, v in qad], before, f"{best['format']} without repair")
 
     # 4. Real kernels --------------------------------------------------------------------------------
-    real = [(k, v) for k, v in R.items() if k.startswith("real_")]
+    order = ["real_ft_bf16", "real_fp8", "real_fp8_ct", "real_int4_awq", "real_int4_gptq"]
+    real = sorted([(k, v) for k, v in R.items() if k.startswith("real_") and k != "real_base"],
+                  key=lambda kv: (order.index(kv[0]) if kv[0] in order else 99, kv[0]))
     if real:
-        md += ["## 4. Real kernels in vLLM vs simulation", "",
-               "| checkpoint | exact call (vLLM) | exact call (simulated) | top-1 vs HF BF16 | KV capacity (tokens) | "
-               "fallback kernels |", "|---|---|---|---|---|---|"]
+        gpus = sorted({str(v.get("gpu")) for _, v in real})
+        md += ["## 4. Real low-bit checkpoints in vLLM", "", f"GPU: {', '.join(gpus)}. Marlin is vLLM's normal kernel for INT4 "
+               "weights; for FP8 it means the GPU has no native support.", "",
+               "| checkpoint | weights (GB) | test exact (95% CI) | unseen functions | dev exact | BFCL exact (95% CI) | "
+               "simulated | top-1 vs HF BF16 | KV capacity (tokens) | kernels |", "|---|---|---|---|---|---|---|---|---|---|"]
         for k, v in real:
             if "error" in v:
-                md.append(f"| {v['checkpoint']} | load failed: {v['error']} | | | | |")
+                md.append(f"| {v['checkpoint']} | load failed: {v['error']} | | | | | | | | |")
                 continue
             sim = v.get("simulated_toolcall", {}).get("exact_acc")
             fb = ", ".join(n for n, on in v.get("kernels", {}).items() if on) or "none"
-            md.append(f"| {v['checkpoint']} | {_ci(v['toolcall']['exact_acc'], v['toolcall']['n'])} | {_pct(sim)} | "
+            t, b = v["toolcall"], v.get("bfcl")
+            md.append(f"| {v['checkpoint']} | {_f(v.get('weights_gb'), 2)} | {_ci(t['exact_acc'], t['n'])} | "
+                      f"{_pct(t['slices'].get('unseen functions', {}).get('exact_acc'))} | "
+                      f"{_pct(v['dev_toolcall']['exact_acc'])} | {_ci(b['exact_acc'], b['n']) if b else '-'} | {_pct(sim)} | "
                       f"{_pct(v['general']['top1_agree_vs_hf_bf16'])} | {v.get('kv_cache_tokens')} | {fb} |")
         md.append("")
-        rb = R.get("real_ft_bf16", {}).get("toolcall")
-        if rb:
-            _compare(md, [(v["checkpoint"], v) for k, v in real if "toolcall" in v and k != "real_ft_bf16"], rb,
-                     "BF16 in vLLM")
+        rb, rest = R.get("real_ft_bf16", {}), [(v["checkpoint"], v) for k, v in real if k != "real_ft_bf16"]
+        if "toolcall" in rb:
+            _compare(md, rest, rb["toolcall"], "BF16 in vLLM")
+        if "bfcl" in rb:
+            md += ["### Second test: BFCL", "", "BFCL v3 single-turn Python questions, scored with our implementation of its "
+                   "rules and our own prompt. Not an official leaderboard score.", ""]
+            cats = sorted(rb["bfcl"]["slices"])
+            md += ["| checkpoint | " + " | ".join(cats) + " |", "|---|" + "---|" * len(cats)]
+            for _, v in real:
+                if "bfcl" in v:
+                    md.append(f"| {v['checkpoint']} | " + " | ".join(_pct(v["bfcl"]["slices"][c]["exact_acc"]) for c in cats) + " |")
+            md.append("")
+            _compare(md, rest, rb["bfcl"], "BF16 in vLLM", "bfcl", "BFCL questions")
+        awq, gptq = R.get("real_int4_awq", {}), R.get("real_int4_gptq", {})
+        if "toolcall" in awq and "toolcall" in gptq:
+            md += ["### INT4: does the method matter?", "", "Same 4-bit format, tool, calibration data and engine. Only the "
+                   "method differs.", ""]
+            _compare(md, [("GPTQ", gptq)], awq["toolcall"], "AWQ")
+            if "bfcl" in awq:
+                _compare(md, [("GPTQ", gptq)], awq["bfcl"], "AWQ", "bfcl", "BFCL questions")
+            a, g = awq["dev_toolcall"]["exact_acc"], gptq["dev_toolcall"]["exact_acc"]
+            md += [f"On dev: AWQ {_pct(a)}, GPTQ {_pct(g)}. Choice for deployment: "
+                   f"**{'a tie, so either' if a == g else 'AWQ' if a > g else 'GPTQ'}**.", ""]
 
     # 5. KV cache -------------------------------------------------------------------------------------
     kv = R.get("kvcache")
@@ -232,7 +271,8 @@ def run(cfg):
                "Cost assumes the GPU is kept busy at that concurrency. p99 is shown only for 200 or more requests.", ""]
         for k, v in bench:
             md += [f"**{v['label']}** - `{v['model']}` at {v['endpoint']} ("
-                   + (f"GPU price ${v['gpu_price_per_hour']}/h" if v.get("gpu_price_per_hour") else "no GPU price given") + ")",
+                   + (f"GPU price ${v['gpu_price_per_hour']}/h" if v.get("gpu_price_per_hour") else "no GPU price given")
+                   + (f", {v['gpu']}" if v.get("gpu") else "") + ")",
                    "", "| concurrency | requests | tokens each | out tok/s | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 | TPOT p95 | "
                    "e2e p95 | errors | $/1M out tok | $/1k requests |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
             for r in v["sweep"]:
@@ -293,7 +333,7 @@ def run(cfg):
     if errs:
         md += ["## Stages that failed", ""] + [f"- `{k}`: {v.get('error')}" for k, v in errs] + [""]
     md += ["## What these results do not show", "",
-           "- One model, one fine-tune, one random seed, one skill. Differences between seeds are not measured.",
+           "- One model, one fine-tune, one random seed, one skill (two test sets). Differences between seeds are not measured.",
            "- The base model may have seen public xLAM data before; that would affect all configs equally.",
            "- \"Unseen\" means an unseen function name. A similar function under another name may be in training data.",
            "- Exact match is strict: a call that spells out a default argument counts as wrong.",

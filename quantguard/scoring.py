@@ -61,10 +61,60 @@ def score_one(pred_text, gold_calls):
     return {"valid": 1, "names": int(names), "exact": int(exact)}
 
 
+def _bfcl_text(s):
+    """BFCL compares strings without case, spaces and , . / - _ * ^, and treats both quote marks as equal."""
+    return re.sub(r"[ ,./\-_*^]", "", s).lower().replace("'", '"')
+
+
+def _bfcl_match(v, gold):
+    if isinstance(gold, dict):                 # a nested object: each field has its own list of accepted values
+        return (isinstance(v, dict) and set(v) <= set(gold)
+                and all(_bfcl_accepts(v[k], opts) if k in v else "" in opts for k, opts in gold.items()))
+    if isinstance(gold, list):
+        return isinstance(v, list) and len(v) == len(gold) and all(_bfcl_match(a, b) for a, b in zip(v, gold))
+    if isinstance(gold, str):
+        return isinstance(v, str) and _bfcl_text(v) == _bfcl_text(gold)
+    if isinstance(gold, bool) or isinstance(v, bool):
+        return isinstance(gold, bool) and isinstance(v, bool) and v == gold
+    return isinstance(v, (int, float)) and v == gold if gold is not None else v is None
+
+
+def _bfcl_accepts(v, options):
+    return any(_bfcl_match(v, o) for o in options)
+
+
+def _bfcl_call_ok(call, gold):
+    """gold = {function name: {argument: [accepted values]}}; "" among the values means the argument may be left out."""
+    (name, params), = gold.items()
+    return call["name"] == name and _bfcl_match(call["arguments"] or {}, params)
+
+
+def score_bfcl(pred_text, gold_calls):
+    """Our implementation of BFCL's single-turn rules. Calls may come in any order; each gold call is used once."""
+    calls = parse_calls(pred_text)
+    if calls is None:
+        return {"valid": 0, "names": 0, "exact": 0}
+    names = Counter(c["name"] for c in calls) == Counter(n for g in gold_calls for n in g)
+    owner = {}                                  # gold index -> call index (bipartite matching)
+
+    def place(i, seen):
+        for j, g in enumerate(gold_calls):
+            if j not in seen and _bfcl_call_ok(calls[i], g):
+                seen.add(j)
+                if j not in owner or place(owner[j], seen):
+                    owner[j] = i
+                    return True
+        return False
+
+    exact = len(calls) == len(gold_calls) and all(place(i, set()) for i in range(len(calls)))
+    return {"valid": 1, "names": int(names), "exact": int(exact)}
+
+
 def score_toolcalls(preds, examples):
     if len(preds) != len(examples):
         raise ValueError(f"{len(preds)} predictions for {len(examples)} examples")
-    rows = [score_one(p, ex["answers"]) for p, ex in zip(preds, examples)]
+    rows = [score_bfcl(p, ex["accept"]) if "accept" in ex else score_one(p, ex["answers"])
+            for p, ex in zip(preds, examples)]
     n = max(1, len(rows))
     res = {"n": len(rows),
            "valid_json": sum(r["valid"] for r in rows) / n,

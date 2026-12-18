@@ -68,6 +68,11 @@ def _fake_xlam(*_):
     return rows
 
 
+@pytest.fixture(autouse=True)
+def _no_download(monkeypatch):
+    monkeypatch.setattr(D, "load_bfcl", lambda *a: D.synthetic_bfcl())
+
+
 def _split_cfg():
     c = load_config(None)
     c["data"].update(n_train=1000, n_calib=50, n_qad_pool=200, n_dev=100, n_test=200)
@@ -77,7 +82,8 @@ def _split_cfg():
 def test_splits_do_not_leak(monkeypatch):
     monkeypatch.setattr(D, "load_xlam", _fake_xlam)
     splits, info = D.build_splits(_split_cfg(), Tok(), lambda m: m[1]["content"])
-    assert {k: len(v) for k, v in splits.items()} == {"train": 1000, "calib": 50, "qad_pool": 200, "dev": 100, "test": 200}
+    assert {k: len(v) for k, v in splits.items()} == {"train": 1000, "calib": 50, "qad_pool": 200, "dev": 100, "test": 200,
+                                                       "bfcl": 6}
     assert info["held_out_functions"] > 0
     unseen = [ex for ex in splits["test"] if ex["slice"] == "unseen functions"]
     assert len(unseen) == 100
@@ -98,6 +104,33 @@ def test_leak_checker_catches_planted_leaks(monkeypatch):
             D.check_splits({**splits, "train": train + [bad]}, 0.8)
     with pytest.raises(AssertionError):
         D.check_splits({**splits, "calib": [{**splits["calib"][0], "answers": [{"name": "f"}]}]}, 0.8)
+
+
+def test_training_on_everything_still_protects_the_tests(monkeypatch):
+    monkeypatch.setattr(D, "load_xlam", _fake_xlam)
+    near = dict(_fake_xlam()[7])                                  # a BFCL question that resembles a training row
+    bf = {"id": "b", "query": near["query"] + " please", "tools": [], "answers": [], "accept": [], "slice": "simple"}
+    monkeypatch.setattr(D, "load_bfcl", lambda *a: [bf])
+    c = _split_cfg()
+    c["data"]["n_train"] = "all"
+    splits, info = D.build_splits(c, Tok(), lambda m: m[1]["content"])
+    assert len(splits["train"]) > 3500 and len(splits["test"]) == 200
+    assert not any(ex["query"] == near["query"] for k in ("train", "calib", "qad_pool", "dev") for ex in splits[k])
+    with pytest.raises(AssertionError):
+        D.check_splits({**splits, "train": splits["train"] + [near]}, 0.8)
+
+
+def test_bfcl_scoring():
+    gold = [{"f.x": {"a": [1], "unit": ["m", ""], "o": [{"k": ["New York"], "z": ["", 2]}]}}, {"f.x": {"a": [2], "unit": ["", "m"],
+                                                                                                    "o": [""]}}]
+    call = lambda **kw: {"name": "f.x", "arguments": kw}          # noqa: E731
+    ok = [call(a=2), call(a=1, o={"k": "new-york"})]              # any order, optional left out, loose strings
+    score = lambda calls: S.score_bfcl(json.dumps(calls), gold)["exact"]          # noqa: E731
+    assert score(ok) == 1
+    for bad in ([ok[0]], ok + [ok[0]], [ok[0], ok[0]], [ok[0], call(a=1)], [ok[0], call(a=1, o={"k": "new york"}, extra=1)],
+                [ok[0], call(a=True, o={"k": "new york"})], [ok[0], call(a="1", o={"k": "new york"})]):
+        assert score(bad) == 0
+    assert S.score_bfcl("no json", gold) == {"valid": 0, "names": 0, "exact": 0}
 
 
 # ---- config -----------------------------------------------------------------------------------------

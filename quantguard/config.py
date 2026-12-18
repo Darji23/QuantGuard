@@ -14,19 +14,26 @@ DEFAULTS = {
         "xlam_id": "Salesforce/xlam-function-calling-60k",
         "xlam_revision": None,                  # pin a dataset commit for exact reproducibility
         "max_prompt_tokens": 896, "max_answer_tokens": 240,
-        "n_train": 6000, "n_calib": 256, "n_qad_pool": 1200, "n_dev": 300, "n_test": 1000,
+        "n_train": "all",                       # every example left after the leakage rules; or a number
+        "n_calib": 256, "n_qad_pool": 1200, "n_dev": 500, "n_test": 2000,
         "holdout_tool_frac": 0.10,              # functions that appear only in the "unseen" half of test
         "near_dup_jaccard": 0.8,                # drop training queries this similar to a dev / test query
         "seed": 0,
+        "bfcl": True,                           # second test: BFCL v3, 1,000 single-turn questions
+        "bfcl_id": "gorilla-llm/Berkeley-Function-Calling-Leaderboard",
+        "bfcl_revision": "61fc0608cfd831fcfbbaa676ebdfef0ed963eeda",
         "wikitext_seqs": 64, "wikitext_len": 512,
     },
     "finetune": {
         "lora_r": 16, "lora_alpha": 32, "lora_dropout": 0.05,
         "lr": 2.0e-4, "epochs": 1, "batch_size": 8, "grad_accum": 1, "max_len": 1280,
-        "eval_base": True, "log_every": 20,
+        "log_every": 20,
+        "save_every": 200,                      # training state on disk, to continue after a disconnect
+        "eval_base": False, "eval_after": False,     # slow Hugging Face scoring; `realcheck` scores both in vLLM instead
     },
-    "eval": {"gen_batch": 32, "max_new_tokens": 256, "kl_batch": 8, "limit": None},   # limit: first n test examples
-    "quantize": {"formats": ["fp8", "nvfp4", "int4_awq"], "export": ["fp8", "nvfp4"], "calib_batch": 1},
+    "eval": {"gen_batch": 32, "max_new_tokens": 256, "kl_batch": 2, "limit": None},   # limit: first n test examples
+    # simulated only. The checkpoints that are really served come from scripts/quantize_llmcompressor.py
+    "quantize": {"formats": ["nvfp4"], "export": [], "calib_batch": 1},
     "repair": {
         "format": "nvfp4",
         "sources": ["generic", "domain", "mined"],   # + "parasail" after `parasail gen-prompts`
@@ -37,7 +44,7 @@ DEFAULTS = {
     "real": {"gpu_mem": 0.80, "max_model_len": 4096, "checkpoints": "auto"},
     "kvcache": {
         "checkpoint": "ft_bf16",
-        "dtypes": ["auto", "fp8", "nvfp4"],
+        "dtypes": ["auto", "fp8"],
         "lengths": [4000, 12000, 28000],
         "traces_per_length": 30,
         "max_model_len": 32768, "gpu_mem": 0.85,
@@ -50,7 +57,7 @@ DEFAULTS = {
         "timeout_s": 300,
         # $/GPU-hour for cost estimates of LOCAL runs. null = unknown, and the report then shows no cost.
         # Parasail runs use the live price returned by its API.
-        "gpu_price_per_hour": {"colab_g4": None},
+        "gpu_price_per_hour": {"colab": None},
     },
     "parasail": {
         "api_base": "https://api.parasail.io/v1",

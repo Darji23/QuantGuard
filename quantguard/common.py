@@ -12,7 +12,8 @@ from quantguard.provenance import ckpt_id, digest, read_meta
 from quantguard.scoring import score_toolcalls
 
 _SPLIT_KEYS = ("source", "xlam_id", "xlam_revision", "max_prompt_tokens", "max_answer_tokens", "n_train", "n_calib",
-               "n_qad_pool", "n_dev", "n_test", "seed", "holdout_tool_frac", "near_dup_jaccard")
+               "n_qad_pool", "n_dev", "n_test", "seed", "holdout_tool_frac", "near_dup_jaccard", "bfcl", "bfcl_id",
+               "bfcl_revision")
 
 
 # ---------------------------------------------------------------------------
@@ -24,7 +25,7 @@ def get_splits(cfg, tok=None):
     Rebuilding them with other settings could move training examples into the test set of a model that already exists,
     so a changed data config is an error: use a new run_dir instead.
     """
-    paths = {k: cfg.path("data", f"{k}.jsonl") for k in D.SPLITS}
+    paths = {k: cfg.path("data", f"{k}.jsonl") for k in D.FILES}
     meta_p = cfg.path("data", "splits_meta.json")
     want = {**{k: cfg["data"].get(k) for k in _SPLIT_KEYS}, "tokenizer": cfg["model"]["base_id"]}
     if meta_p.exists() and all(p.exists() for p in paths.values()):
@@ -58,6 +59,21 @@ def splits_meta(cfg):
 
 def test_set(cfg, splits):
     return splits["test"][: cfg["eval"]["limit"] or None]
+
+
+def bfcl_set(cfg, splits):
+    return splits["bfcl"][: cfg["eval"]["limit"] or None]
+
+
+def gpu_name():
+    """Asks nvidia-smi, so that this process does not take GPU memory itself."""
+    import subprocess
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
+                             timeout=20)
+        return out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def source_ckpt(cfg):
@@ -123,6 +139,21 @@ def calib_batches(tok, examples, completions, batch_size=1):
     seqs = [tok(p, add_special_tokens=False).input_ids + tok(c + end, add_special_tokens=False).input_ids
             for p, c in zip(prompts_for(tok, examples), completions)]
     return [_pad_right(seqs[b:b + batch_size], tok.pad_token_id) for b in range(0, len(seqs), batch_size)]
+
+
+def export_calibration(cfg):
+    """data/calib_tokens.json: the same calibration sequences `ptq` uses, for scripts/quantize_llmcompressor.py."""
+    from quantguard.modeling import load_model
+    splits = get_splits(cfg)
+    src = source_ckpt(cfg)
+    sid = ckpt_id(src)
+    tok = load_tokenizer(src)
+    teacher = load_model(src, cfg["model"]["dtype"])
+    outs = teacher_completions(cfg, teacher, sid, tok, splits["calib"], "calib")
+    seqs = [ids[0].tolist() for ids, _ in calib_batches(tok, splits["calib"], outs, 1)]
+    path = cfg.path("data", "calib_tokens.json")
+    path.write_text(json.dumps({"source_id": sid, "sequences": seqs}))
+    print(f"[calib] {len(seqs)} unlabeled sequences -> {path}")
 
 
 def general_chunks(cfg, tok):

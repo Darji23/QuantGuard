@@ -4,7 +4,8 @@ python -m quantguard [-c configs/default.yaml] [--set key=value ...] <command>  
 
   prepare     build the data splits
   finetune    LoRA fine-tune the base model for tool calling -> ckpt/ft_bf16   (the "customer checkpoint")
-  ptq         quantize (fp8 / nvfp4 / int4_awq), skill-aware evaluation, export
+  calib       write the unlabeled calibration data for scripts/quantize_llmcompressor.py (FP8, INT4-AWQ, INT4-GPTQ)
+  ptq         simulated quantization with ModelOpt (default: nvfp4), skill-aware evaluation
   repair      QAD with different unlabeled data sources
   realcheck   load exported checkpoints in vLLM (real kernels) vs simulation; HF vs vLLM bring-up check
   kvcache     FP8 / NVFP4 KV cache on long agent traces (vLLM)
@@ -12,7 +13,7 @@ python -m quantguard [-c configs/default.yaml] [--set key=value ...] <command>  
   eval-endpoint  tool-call accuracy through an endpoint (our template vs the server's chat template)
   parasail    budget | push | support | devices | run | status | pause | delete | gen-prompts
   report      write report/REPORT.md
-  all-local   prepare -> finetune -> ptq -> repair -> realcheck -> kvcache -> bench (local) -> report
+  all-local   prepare -> finetune -> ptq -> realcheck -> kvcache -> bench (local) -> report
 
 Only `parasail run` (dedicated GPU) and `parasail gen-prompts` (a few cents) can cost money.
 """
@@ -29,7 +30,7 @@ def _cfg(a):
 
 def _bench_local(cfg, ckpt, kv, label, price, with_eval):
     from quantguard.bench import LocalServer, endpoint_eval, load_test
-    from quantguard.common import check_derived, get_splits, source_ckpt
+    from quantguard.common import check_derived, get_splits, gpu_name, source_ckpt
     from quantguard.provenance import ckpt_id
     get_splits(cfg)
     src = source_ckpt(cfg)
@@ -38,7 +39,7 @@ def _bench_local(cfg, ckpt, kv, label, price, with_eval):
     problem = check_derived(cfg, ckpt, src)
     if problem:
         sys.exit(f"{ckpt} {problem}")
-    info = {"ckpt": ckpt, "ckpt_id": ckpt_id(cfg.ckpt(ckpt)), "kv": kv}
+    info = {"ckpt": ckpt, "ckpt_id": ckpt_id(cfg.ckpt(ckpt)), "kv": kv, "gpu": gpu_name()}
     with LocalServer(cfg, cfg.ckpt(ckpt), kv) as ep:
         if with_eval:
             endpoint_eval(cfg, ep, label, info=info)
@@ -62,6 +63,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("prepare")
     sub.add_parser("finetune")
+    sub.add_parser("calib")
     p = sub.add_parser("ptq")
     p.add_argument("--formats", nargs="*")
     p = sub.add_parser("repair")
@@ -78,7 +80,7 @@ def main(argv=None):
     p.add_argument("--api-key-env", help="environment variable with the endpoint's API key (none is sent by default)")
     p.add_argument("--label")
     p.add_argument("--price", type=float, help="GPU $/hour for $/1M-token estimates")
-    p.add_argument("--price-key", default="colab_g4", help="key in bench.gpu_price_per_hour")
+    p.add_argument("--price-key", default="colab", help="key in bench.gpu_price_per_hour")
     p.add_argument("--with-eval", action="store_true", help="also run the endpoint tool-call check")
     p = sub.add_parser("eval-endpoint")
     p.add_argument("--endpoint", required=True)
@@ -110,6 +112,9 @@ def main(argv=None):
     elif a.cmd == "finetune":
         from quantguard import finetune
         finetune.run(cfg)
+    elif a.cmd == "calib":
+        from quantguard.common import export_calibration
+        export_calibration(cfg)
     elif a.cmd == "ptq":
         from quantguard import ptq
         ptq.run(cfg, a.formats)
@@ -180,17 +185,16 @@ def main(argv=None):
         from quantguard import report
         report.run(cfg)
     elif a.cmd == "all-local":
-        from quantguard import finetune, kvcache, ptq, realcheck, repair, report
+        from quantguard import finetune, kvcache, ptq, realcheck, report
         from quantguard.common import get_splits
         get_splits(cfg)
         finetune.run(cfg)
         ptq.run(cfg)
-        repair.run(cfg)
-        realcheck.run(cfg)
+        realcheck.run(cfg, ["base"] + realcheck._checkpoints(cfg))
         kvcache.run(cfg)
-        for ck in ["ft_bf16"] + [c for c in cfg["quantize"]["export"]]:
+        for ck in ["ft_bf16", "fp8_ct", "int4_awq", "int4_gptq"]:
             if (cfg.ckpt(ck) / "config.json").exists():
-                _bench_local(cfg, ck, "auto", f"local_{ck}_kv-auto", cfg["bench"]["gpu_price_per_hour"].get("colab_g4"),
+                _bench_local(cfg, ck, "auto", f"local_{ck}_kv-auto", cfg["bench"]["gpu_price_per_hour"].get("colab"),
                              True)
         report.run(cfg)
 
