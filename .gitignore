@@ -8,4 +8,15 @@ runs/
 qg_run/
 .env
 .DS_Store
-qg_full/
+
+# The real run: publish the report, the results and the split counts. Everything else in it stays private:
+# weights are too large for GitHub, and the split files contain the gated xLAM dataset.
+qg_full/*
+!qg_full/report/
+!qg_full/results/
+!qg_full/data/
+qg_full/data/*
+!qg_full/data/splits_meta.json
+*.safetensors
+*.pt
+*.zip

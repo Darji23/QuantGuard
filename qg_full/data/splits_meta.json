@@ -1,0 +1,39 @@
+{
+  "id": "c21c74ba29525a5c",
+  "config": {
+    "source": "xlam",
+    "xlam_id": "Salesforce/xlam-function-calling-60k",
+    "xlam_revision": null,
+    "max_prompt_tokens": 896,
+    "max_answer_tokens": 240,
+    "n_train": "all",
+    "n_calib": 256,
+    "n_qad_pool": 1200,
+    "n_dev": 500,
+    "n_test": 2000,
+    "seed": 0,
+    "holdout_tool_frac": 0.1,
+    "near_dup_jaccard": 0.8,
+    "bfcl": true,
+    "bfcl_id": "gorilla-llm/Berkeley-Function-Calling-Leaderboard",
+    "bfcl_revision": "61fc0608cfd831fcfbbaa676ebdfef0ed963eeda",
+    "tokenizer": "Qwen/Qwen3-1.7B"
+  },
+  "info": {
+    "raw_rows": 60000,
+    "unique_queries": 54898,
+    "near_duplicates_dropped": 1038,
+    "held_out_functions": 354,
+    "held_out_rows": 14966,
+    "too_long": 1116,
+    "bfcl_functions_also_in_train": 21,
+    "sizes": {
+      "train": 34822,
+      "calib": 256,
+      "qad_pool": 1200,
+      "dev": 500,
+      "test": 2000,
+      "bfcl": 1000
+    }
+  }
+}
