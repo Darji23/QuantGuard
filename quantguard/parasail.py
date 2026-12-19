@@ -101,6 +101,10 @@ def choose_device(devs, match):
     return {**min(ok, key=hourly_price), "selected": True}
 
 
+def weight_bytes(path):
+    return sum(f.stat().st_size for f in path.glob("*.safetensors"))
+
+
 def preflight(cfg, model, ckpt):
     """Everything that can be checked for free, checked before paying. Returns a list of problems."""
     from quantguard.common import check_derived, get_splits, run_key, source_ckpt
@@ -110,6 +114,8 @@ def preflight(cfg, model, ckpt):
     path = cfg.ckpt(ckpt)
     if not (path / "config.json").exists():
         return [f"local checkpoint {ckpt} does not exist"]
+    if not weight_bytes(path):
+        return [f"{path} has no weights (*.safetensors): did Google Drive finish saving it?"]
     problems, key, cid = [], run_key(cfg, src), ckpt_id(path)
     if check_derived(cfg, ckpt, src):
         problems.append(f"{ckpt} {check_derived(cfg, ckpt, src)}")
@@ -325,12 +331,19 @@ def push_to_hf(cfg, ckpt, repo_id):
     problem = check_derived(cfg, ckpt, source_ckpt(cfg))
     if problem:
         raise SystemExit(f"{ckpt} {problem}")
+    size = weight_bytes(cfg.ckpt(ckpt))
+    if not size:
+        raise SystemExit(f"{cfg.ckpt(ckpt)} has no weights (*.safetensors): did Google Drive finish saving it? Not uploaded.")
     api = HfApi(token=os.environ.get("HF_TOKEN"))
     api.create_repo(repo_id, private=True, exist_ok=True)
     if not api.repo_info(repo_id).private:
         raise SystemExit(f"{repo_id} already exists and is PUBLIC; use another name")
     # delete_patterns: files of an earlier checkpoint must not stay behind and get mixed in
     info = api.upload_folder(folder_path=str(cfg.ckpt(ckpt)), repo_id=repo_id, delete_patterns="*")
+    online = sum(s.size or 0 for s in api.model_info(repo_id, files_metadata=True).siblings
+                 if s.rfilename.endswith(".safetensors"))
+    if online != size:
+        raise SystemExit(f"{repo_id} holds {online} bytes of weights, expected {size}: push it again")
     cfg.save_result(f"push_{ckpt}", {"repo_id": repo_id, "ckpt_id": ckpt_id(cfg.ckpt(ckpt)),
                                      "commit": getattr(info, "oid", None)})
-    print(f"[hf] uploaded {ckpt} -> https://huggingface.co/{repo_id} (private)")
+    print(f"[hf] uploaded {ckpt} -> https://huggingface.co/{repo_id} (private, {size / 1e9:.2f} GB of weights)")

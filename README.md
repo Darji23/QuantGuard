@@ -1,187 +1,187 @@
 # QuantGuard
 
-**Does quantization break what the customer fine-tuned?**
+**Does quantization break what a customer fine-tuned, and what does it save on a given GPU?**
 
-A customer fine-tunes an LLM for one skill (here: tool calling) and wants to serve it cheaply. QuantGuard:
+I fine-tuned Qwen3-1.7B for tool calling, made FP8, INT4-AWQ and INT4-GPTQ versions of it, and measured accuracy, size and speed in
+vLLM on an NVIDIA L4 and on a hosted H200 (Parasail).
 
-1. builds that **customer checkpoint**: a LoRA fine-tune of Qwen3-1.7B on all usable xLAM function-calling examples,
-2. makes real **FP8, INT4-AWQ and INT4-GPTQ** checkpoints with llm-compressor,
-3. measures in **vLLM** what each one does to the skill, on held-out xLAM questions (half of them with functions never seen in
-   training) and on a second, independent test (**BFCL**), always compared with **BF16** on the same questions,
-4. tests an **FP8 KV cache** on long multi-turn agent traces,
-5. **load-tests** every checkpoint, and confirms the result on **Parasail dedicated GPUs** with a hard spending cap,
-6. writes everything to `report/REPORT.md` with charts, confidence intervals and paired significance tests.
+**Main finding: the right format depends on the GPU and the traffic.** The same INT4-GPTQ model was **2.2x faster** than BF16 for a
+single user on an L4, and **no faster** on an H200. It cost about one point of
+accuracy, measured on the L4.
 
-| Version | Weights / activations | How it is measured |
+| Situation | Recommendation | Why |
 |---|---|---|
-| **BF16** (baseline) | 16 / 16 bit | vLLM |
-| **FP8** (`fp8_ct`) | 8 / 8 bit | vLLM |
-| **INT4-AWQ**, **INT4-GPTQ** (W4A16) | 4 / 16 bit | vLLM; same format, tool and calibration data, so only the method differs |
-| NVFP4 | 4 / 4 bit | simulated accuracy only (native kernels need an NVIDIA Blackwell GPU) |
+| L4, up to about 16 parallel requests | **INT4-GPTQ** | 1.6-2.2x the throughput of BF16, 61% smaller |
+| L4, around 64 parallel requests | **FP8** | 1.35x the throughput of BF16 and the shortest waits |
+| H200, cost matters most | **FP8** | about 10% more throughput |
+| H200, accuracy matters most | **BF16** | this model is too small to gain much from compression there |
 
-Optional, for a format that loses accuracy: **repair** by quantization-aware distillation on unlabeled data (`repair`).
+## Results
 
-## Repository layout
+### Fine-tuning taught the skill, also for new functions
 
-| Path | What it is |
-|---|---|
-| `quantguard/cli.py` | command line: `python -m quantguard [options] <command>` |
-| `quantguard/data.py` | xLAM / synthetic tool-calling data, labelled answer serialization, long agent traces |
-| `quantguard/finetune.py` | stage 1: LoRA fine-tune, merged to BF16 (`ckpt/ft_bf16`) |
-| `quantguard/ptq.py`, `quant.py` | stage 2: ModelOpt PTQ, evaluation, export |
-| `quantguard/scoring.py` | tool-call scoring, confidence intervals, paired significance tests |
-| `quantguard/metrics.py` | token-role KL, general KL / perplexity |
-| `quantguard/provenance.py` | ids that tie every checkpoint and result to its source model and data |
-| `quantguard/repair.py` | stage 3: QAD with different unlabeled data sources |
-| `quantguard/realcheck.py`, `vllm_worker.py`, `vllm_run.py` | stage 4: real kernels in vLLM, in a subprocess |
-| `quantguard/kvcache.py` | stage 5: KV-cache dtype test on long traces |
-| `quantguard/bench.py` | stage 6: load testing + chat-template check against any OpenAI-compatible endpoint |
-| `quantguard/parasail.py`, `parasail_api.py` | Parasail: free checks, push to HF, deploy → test → confirmed stop |
-| `quantguard/budget.py`, `watchdog.py` | the hard spending cap, and the process that stops a deployment if the program dies |
-| `quantguard/report.py` | stage 7: `report/REPORT.md` + charts |
-| `configs/default.yaml` | the full run (Qwen3-1.7B, Colab L4) |
-| `notebooks/QuantGuard_Colab.ipynb` | runs everything on Colab, cell by cell |
-| `scripts/quantize_llmcompressor.py` | makes the served checkpoints: FP8, INT4-AWQ, INT4-GPTQ |
-| `tests/` | CPU smoke test with a tiny random model, stub vLLM and fake servers |
-| `RUNBOOK.md`, `FAILURES.md` | how to deploy the next checkpoint; your log of what broke |
+Exact calls: the right function with every argument right. 95% confidence intervals in brackets.
 
-## What you need
+| | Base model | Fine-tuned (BF16) |
+|---|---|---|
+| xLAM test, 2,000 questions | 71.7% (69.6-73.6) | **86.4%** (84.8-87.8) |
+| of these, functions never seen in training | 71.7% | **85.3%** |
+| BFCL, 1,000 questions (independent benchmark) | 88.1% | 89.3% (no significant change) |
 
-- **Google Colab with an L4** (24 GB): native BF16 and FP8, and vLLM's INT4 kernels. Not a T4 (no BF16) or A100 (no FP8).
-  Only the optional `repair` stage needs more memory (about 50-60 GB).
-- **Hugging Face token** with the [xLAM dataset](https://huggingface.co/datasets/Salesforce/xlam-function-calling-60k)
-  terms accepted (open the page while logged in and click "Agree"). The token also needs **write** access if you
-  push checkpoints for Parasail.
-- **Hugging Face read-only token** (`HF_READ_TOKEN`) for the Parasail steps.
-- **Parasail API key** (https://www.saas.parasail.io/keys) for the Parasail steps.
+### What compression costs and saves
 
-## How to run (Colab L4)
+Measured in vLLM 0.35.0 on one L4.
 
-Open `notebooks/QuantGuard_Colab.ipynb` in Colab (File > Open notebook > GitHub) and run the cells in order. The same steps as
-commands:
+| | BF16 | FP8 | INT4-GPTQ | INT4-AWQ |
+|---|---|---|---|---|
+| Exact calls, xLAM | **86.4%** | 85.2% | 85.3% | 83.9% |
+| Change (95% interval) | | -1.1 (-1.7 to -0.5) | -1.1 (-1.8 to -0.3) | -2.5 (-3.4 to -1.5) |
+| Exact calls, BFCL | 89.3% | 89.5% | 89.1% | 86.9% |
+| Size of the weights | 3.44 GB | 2.03 GB | **1.35 GB** | **1.35 GB** |
+| Tokens/s, 1 request | 62 | 95 | **138** | **138** |
+| Tokens/s, 16 parallel | 656 | 901 | **1,018** | **1,024** |
+| Tokens/s, 64 parallel | 1,121 | **1,514** | 1,416 | 1,445 |
+
+- All three xLAM drops are statistically significant. On BFCL only AWQ's is.
+- **At the same 4-bit size, the method matters.** GPTQ beat AWQ on both tests (+1.4 points, p = 0.009; +2.2 points, p = 0.006). Both used
+  the same tool, calibration data and symmetric number format. AWQ may do better with an asymmetric one.
+- **A general text metric would have picked the wrong one.** On WikiText, AWQ agreed with the original slightly more often than GPTQ
+  (83.4% against 82.4% of top-1 tokens), yet it lost more of the skill.
+
+### The same models on a hosted H200
+
+One Parasail dedicated H200 at $3.25 per hour. The second and third rows use requests that carry several prompts each.
+
+| | BF16 | FP8 | INT4-GPTQ |
+|---|---|---|---|
+| Time per token, 1 request | 2.1 ms | **1.9 ms** | 2.3 ms |
+| Tokens/s, 64 prompts at once | 7,337 | **7,973** | 6,927 |
+| Tokens/s, 128 prompts at once | 10,215 | **11,334** | 9,571 |
+| Cost per 1M output tokens, at 128 | $0.088 | **$0.080** | $0.094 |
+| Exact calls, 200 questions | 87.0% | 86.5% | 85.5% |
+
+One full run per version. BF16 at 16 parallel requests differed by 9% between two runs, so treat gaps below about 10% as ties.
+
+### Longer conversations in the same memory
+
+Storing the KV cache in FP8 raised its capacity from 131,584 to 248,832 tokens (**1.9x**). The model still found a tracking number from
+earlier in the conversation in 83 of 90 long traces, against 84 of 90 with the normal cache.
+
+Full report with all tables: [REPORT.md](qg_full/report/REPORT.md). Raw data: [results](qg_full/results).
+
+## How the test stays honest
+
+- **No leakage.** Repeated questions are used once. Training and calibration questions that resemble a test question are dropped. 354
+  functions are kept out of training completely. From 60,000 xLAM rows this leaves 34,822 for training.
+- **Separate roles.** Choices are made on a dev set. The test sets are only reported.
+- **Paired statistics.** All versions answer the same questions, compared with McNemar's exact test, corrected for multiple comparisons.
+- **No labels in calibration.** GPTQ and AWQ are calibrated with the fine-tuned model's own answers.
+- **Traceable results.** Every result stores the id of the model and data it came from. Mismatched results are ignored, and a model that was
+  not tested locally can't be deployed.
+
+## Run it
+
+The easiest way is [the Colab notebook](notebooks/QuantGuard_Colab.ipynb): open it from GitHub in Colab and run one cell at a time.
+
+### 1. Set up
+
+You need an **L4** runtime (24 GB, native FP8) with about 10 GB free on Google Drive, and a Hugging Face token whose account accepted the
+[xLAM terms](https://huggingface.co/datasets/Salesforce/xlam-function-calling-60k).
 
 ```bash
-pip install vllm && pip install "nvidia-modelopt[hf]" peft datasets accelerate httpx pyyaml       # then restart the session
-export HF_TOKEN=... QG_RUN_DIR=/content/drive/MyDrive/qg_full
-
-python -m quantguard prepare                                    # data splits + BFCL, leak-checked
-python -m quantguard finetune                                   # hours; run it again after a disconnect and it continues
-python -m quantguard realcheck --checkpoints base ft_bf16       # did fine-tuning work?
-
-python -m quantguard calib                                      # unlabeled calibration data for AWQ and GPTQ
-for m in fp8 awq gptq; do /content/llmc/bin/python scripts/quantize_llmcompressor.py $m $QG_RUN_DIR; done   # own environment
-python -m quantguard realcheck --checkpoints fp8_ct int4_awq int4_gptq
-python -m quantguard ptq                                        # NVFP4, simulated
-python -m quantguard kvcache
-for c in ft_bf16 fp8_ct int4_awq int4_gptq; do python -m quantguard bench --ckpt $c --with-eval; done
-python -m quantguard report                                     # -> <run_dir>/report/REPORT.md
+git clone https://github.com/Darji23/QuantGuard.git /content/quantguard
+cd /content/quantguard
+pip install vllm==0.35.0
+pip install "nvidia-modelopt[hf]==0.49.0" peft==0.22.0 datasets==5.0.1 accelerate httpx pyyaml pytest aiohttp
+# restart the Colab session once, then:
+export HF_TOKEN=...                                   # from Colab Secrets, never in a file
+export QG_RUN_DIR=/content/drive/MyDrive/qg_full      # all data, models and results go here
 ```
 
-Every stage saves its results to `<run_dir>/results/*.json`, so you can stop and continue in a new session. Keep `run_dir` on
-Google Drive. Training saves its state every 200 steps.
-
-Override any config value from the command line, for example a quick test run:
-`python -m quantguard --set eval.limit=100 --set repair.steps=100 repair --sources domain`.
-Options go before the command. Data splits are frozen per `run_dir`: changing a `data.*` value needs a new `run_dir`.
-
-## Data rules
-
-- Every query is used once. Case, punctuation and numbers are ignored when looking for repeats.
-- Training, calibration and repair queries that closely resemble a dev, test or BFCL query are dropped (word overlap >= 0.8).
-- Training uses **every** example that is left after these rules and the splits below. The report lists how many rows each rule
-  removed.
-- BFCL is protected too: no training query resembles one of its 1,000 questions.
-- 10% of the functions are held out. They appear only in the "unseen functions" half of test, not even as an available
-  tool elsewhere. Seen and unseen accuracy are reported separately.
-- Calibration and repair never see gold answers: those are deleted from their splits, and the BF16 model's own answers
-  are used instead.
-- Choices (for example the best repair source) are made on `dev`. `test` is only reported, with 95% intervals and paired
-  tests corrected for the number of comparisons.
-- The rules are checked again by separate code on every build (`check_splits`), and a model trained on other splits is
-  refused.
-
-## Parasail: one shot with $15
-
-**Before anything else, look at the billing page.** According to Parasail's docs (read December 2026), adding a card to a
-new account charges **$25**, and when the credit falls to **$5** the card is charged again up to $25. So with $15 of
-credit only about $9.50 can be spent safely. The code enforces exactly that: cap = min($15, credit - $5.50).
+### 2. Check the code (CPU, no downloads, no money)
 
 ```bash
-# 0. free: tell the guard how much credit the dashboard shows (once; the record can't be reset)
-python -m quantguard parasail budget --init-balance 15
+python -m pytest -q tests/test_logic.py
+bash tests/smoke_test.sh                              # must end with SMOKE TEST PASSED
+```
 
-# 1. free: push (private repos), then run every check without creating anything
-python -m quantguard parasail push --ckpt ft_bf16 --model <you>/qg-bf16
-python -m quantguard parasail push --ckpt fp8_ct  --model <you>/qg-fp8
-python -m quantguard parasail run --model <you>/qg-bf16 --ckpt ft_bf16 --device H100 --label bf16-h100 --dry-run
-python -m quantguard parasail run --model <you>/qg-fp8  --ckpt fp8_ct  --device H100 --label fp8-h100  --dry-run
+### 3. Fine-tune (about 2 hours)
 
-# 2. PAID, one at a time. Look at the dashboard after each one.
-python -m quantguard parasail run --model <you>/qg-bf16 --ckpt ft_bf16 --device H100 --label bf16-h100
-python -m quantguard parasail run --model <you>/qg-fp8  --ckpt fp8_ct  --device H100 --label fp8-h100
+```bash
+python -m quantguard prepare                          # leak-checked data splits and BFCL
+python -m quantguard finetune                         # after a disconnect, run it again: it continues
+python -m quantguard realcheck --checkpoints base ft_bf16
+```
 
-# if anything looks wrong: stop by id, or use the dashboard
+### 4. Compress
+
+llm-compressor needs its own environment.
+
+```bash
+python -m quantguard calib
+pip install virtualenv && virtualenv /content/llmc
+/content/llmc/bin/pip install llmcompressor==0.16.0
+/content/llmc/bin/python scripts/quantize_llmcompressor.py fp8  $QG_RUN_DIR
+/content/llmc/bin/python scripts/quantize_llmcompressor.py awq  $QG_RUN_DIR
+/content/llmc/bin/python scripts/quantize_llmcompressor.py gptq $QG_RUN_DIR
+```
+
+### 5. Measure accuracy, memory and speed
+
+```bash
+python -m quantguard realcheck --checkpoints fp8_ct int4_awq int4_gptq
+python -m quantguard kvcache
+python -m quantguard bench --ckpt ft_bf16   --with-eval
+python -m quantguard bench --ckpt fp8_ct    --with-eval
+python -m quantguard bench --ckpt int4_awq  --with-eval
+python -m quantguard bench --ckpt int4_gptq --with-eval
+python -m quantguard report                           # writes $QG_RUN_DIR/report/REPORT.md
+```
+
+### 6. Test on Parasail (optional, costs money)
+
+A CPU runtime is enough. Set `PARASAIL_API_KEY`, and `HF_READ_TOKEN`: a separate read-only token, because Parasail's API takes it in the URL.
+
+```bash
+pip install transformers==5.23.0 httpx pyyaml matplotlib
+
+# free: record your credit (once), upload to private repos, run every check
+python -m quantguard parasail budget --init-balance <dollars>
+python -m quantguard parasail push --ckpt ft_bf16   --model <you>/qg-bf16
+python -m quantguard parasail push --ckpt fp8_ct    --model <you>/qg-fp8
+python -m quantguard parasail push --ckpt int4_gptq --model <you>/qg-int4-gptq
+LIMITS="--set parasail.startup_minutes=10 --set parasail.test_minutes=10 --set parasail.billing_round_minutes=15"
+python -m quantguard $LIMITS parasail run --model <you>/qg-bf16 --ckpt ft_bf16 --device H200 --label bf16-h200 --dry-run
+
+# paid: one at a time, with the dashboard open. Asks before it starts.
+python -m quantguard $LIMITS parasail run --model <you>/qg-bf16      --ckpt ft_bf16   --device H200 --label bf16-h200
+python -m quantguard $LIMITS parasail run --model <you>/qg-fp8       --ckpt fp8_ct    --device H200 --label fp8-h200
+python -m quantguard $LIMITS parasail run --model <you>/qg-int4-gptq --ckpt int4_gptq --device H200 --label gptq-h200
+
+# emergency stop
 python -m quantguard parasail pause --id <deployment id>
 ```
 
-| Item | Worst case at $2.75/h |
-|---|---|
-| BF16 on H100 | $2.75 |
-| FP8 on the same GPU type | $2.75 |
-| **Planned total** | **$5.50** |
-| Left under the $9.50 cap for one repeat | $4.00 |
+**Spending guard.** The worst case is reserved before anything is created, and all runs together can't pass $15. Every deployment is stopped
+until Parasail reports it offline, also after a crash, and a separate process does the same if the program is killed. If Colab disappears
+while a deployment is still starting, only the dashboard can stop it. Parasail's docs say that a card is charged again when the credit
+falls to $5, so check the billing page first.
 
-Worst case means: every started hour is billed in full (the docs don't give the granularity) and each run uses its whole
-57-minute limit. The live price comes from Parasail's API, and a run with an unknown price is refused.
+### Optional stages
 
-What protects the money:
+`ptq` measures simulated NVFP4, and `repair` recovers lost accuracy by distillation without labels (needs about 50-60 GB of GPU memory).
+Neither is part of the results above: GPTQ was a cheaper fix for AWQ's loss than retraining. Options such as `--set eval.limit=100` go before
+the command.
 
-1. a run is refused until the *same* checkpoint passed `realcheck` and an error-free `bench --with-eval` locally;
-2. the worst case is reserved in `<run_dir>/parasail_ledger.json` before anything is created;
-3. Parasail's own timer pauses the deployment 24 minutes after it comes online;
-4. the program stops it after the tests or any error, and repeats until Parasail reports OFFLINE. If pausing doesn't work
-   it **deletes** the deployment;
-5. a watchdog process does the same if the program is killed;
-6. the next run is blocked until the last one is confirmed stopped.
+## Limits
 
-**Not covered:** if the whole Colab machine disappears while a deployment is still *starting*, only the dashboard can stop
-it. Keep the dashboard open during a paid run. The guard also can't see spending done outside this tool.
+- One model, one fine-tune, one random seed and one skill. Larger models will gain more from compression on a large GPU.
+- Speeds were measured once per version and belong to that GPU.
+- FP8 scored between 85.2% and 86.0% in three runs, so its loss is about 0.4 to 1.1 points.
+- Parasail refused some requests at 32 or more in parallel, so heavier load was tested with batched requests. That measures the GPU, not the
+  experience of that many users.
+- BFCL is scored with my implementation of its rules and my prompt, not the official leaderboard.
+- The FP8 KV cache ran without calibrated scales, on synthetic conversations, with BF16 weights.
+- Generated calls are compared with the expected ones, never executed.
 
-Use a separate, fine-grained **read-only** Hugging Face token for Parasail (`HF_READ_TOKEN`), because its API takes the
-token in the URL. Revoke it afterwards.
-
-## Reading the report
-
-| Section | The question it answers |
-|---|---|
-| Data and leakage controls | Which rows were used, which were not, and why |
-| 1. Customer checkpoint | Did fine-tuning teach the skill, also for unseen functions and on BFCL? |
-| 2. Simulated quality | What would NVFP4 do to the skill, and which tokens break first? |
-| 3. QAD sources (optional) | Which **unlabeled** data repairs the skill best? |
-| 4. Real low-bit checkpoints | Size and accuracy of FP8, INT4-AWQ and INT4-GPTQ against BF16 on two tests. Does the INT4 method matter? Does BF16 in vLLM match Hugging Face? |
-| 5. KV cache | Does an FP8 KV cache lose early tool results in long traces, and how much more context fits? |
-| 6. Serving | Throughput, TTFT and TPOT (p50 / p95 / p99) under concurrency, and cost when a GPU price is given |
-| 7. Endpoint checks | Does the server's chat template give the same answers as the template we trained with? |
-| 8. Parasail | Startup time, minutes billed and approximate cost per deployment |
-
-## Tests (CPU, no downloads, no money)
-
-`python -m pytest -q tests/test_logic.py` checks the leakage rules, the statistics and the spending guard, including crashes,
-failed pauses and a killed program, against a fake Parasail.
-
-`bash tests/smoke_test.sh` runs every stage with a tiny random model, synthetic data, a stub vLLM and fake
-OpenAI/Parasail servers. It checks the plumbing and the values (`tests/check_smoke.py`), not model quality. NVFP4 fake quantization in
-ModelOpt needs CUDA, so on CPU that format fails cleanly and the run continues.
-
-## Notes and limits
-
-- **BFCL** scores use our implementation of its single-turn rules and our own prompt format. They are for comparing these
-  checkpoints with each other, not with the official leaderboard.
-- **Speed numbers** belong to the GPU they were measured on. The report names it; don't compare across GPUs.
-- **KV cache** uses vLLM's runtime `kv_cache_dtype` without calibrated KV scales. `nvfp4` KV cache needs a recent vLLM
-  on Blackwell; where it isn't supported the stage records the error and moves on.
-- **TTFT through Parasail includes network latency** from Colab to Parasail. Compare Parasail runs with each other,
-  and compare local runs with each other.
-- **Dedicated concurrency limits:** a deployment's "max concurrent connections per replica" setting can queue or reject
-  requests at high concurrency. Errors are counted in the load-test table.
-- Single GPU only: no tensor parallelism, no AMD, no SGLang yet. Good next steps.
+More: [RUNBOOK.md](RUNBOOK.md) for the next checkpoint.

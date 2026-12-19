@@ -112,7 +112,7 @@ Checkpoint: `/content/drive/MyDrive/qg_full/ckpt/ft_bf16`. Recall = the final ca
 
 ## 6. Serving under load
 
-Every checkpoint produces the same number of tokens per request and no prompt can come from a prefix cache. Cost assumes the GPU is kept busy at that concurrency. p99 is shown only for 200 or more requests.
+Every checkpoint produces the same number of tokens per request and no prompt can come from a prefix cache. Cost assumes the GPU is kept busy at that concurrency. p99 is shown only for 200 or more requests. Where a row has errors, the server refused some requests: its speed is not comparable and not plotted.
 
 **local_fp8_ct_kv-auto** - `qg-fp8_ct-715917c5` at http://127.0.0.1:8011/v1 (no GPU price given, NVIDIA L4)
 
@@ -154,6 +154,66 @@ Every checkpoint produces the same number of tokens per request and no prompt ca
 | 32 | 256 | 64 | 1282.8 | 0.317s | 0.555s | 0.770 | 19.9ms | 23.4ms | 1.759s | 0 | - | - |
 | 64 | 512 | 64 | 1416.4 | 0.408s | 1.356s | 1.621 | 37.5ms | 43.4ms | 3.274s | 0 | - | - |
 
+**parasail_bf16-h200-batched** - `qg-bf16-h200-batched` at https://api.parasail.io/v1 (GPU price $3.25/h)
+
+| concurrency | requests | tokens each | out tok/s | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 | TPOT p95 | e2e p95 | errors | $/1M out tok | $/1k requests |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 64 | 64 | 174.7 | 0.222s | 0.336s | - | 2.1ms | 2.1ms | 0.466s | 0 | 5.17 | 0.3307 |
+| 4 | 64 | 64 | 665.9 | 0.224s | 0.278s | - | 2.2ms | 2.4ms | 0.411s | 0 | 1.36 | 0.0868 |
+| 8 | 64 | 64 | 1248.4 | 0.237s | 0.302s | - | 2.5ms | 2.7ms | 0.445s | 0 | 0.72 | 0.0463 |
+| 16 | 128 | 64 | 2183.4 | 0.258s | 0.381s | - | 2.8ms | 3.4ms | 0.528s | 0 | 0.41 | 0.0265 |
+
+Batched: few requests that carry several prompts each. This is the throughput of the GPU with that many prompts at once, not the experience of that many users.
+
+| prompts at once | requests x prompts | prompts | out tok/s | request p50 | request p95 | errors | $/1M out tok |
+|---|---|---|---|---|---|---|---|
+| 16 | 8 x 2 | 128 | 2650.5 | 0.381s | 0.419s | 0 | 0.34 |
+| 64 | 8 x 8 | 512 | 7337.3 | 0.551s | 0.633s | 0 | 0.12 |
+| 128 | 8 x 16 | 1024 | 10214.9 | 0.802s | 0.825s | 0 | 0.09 |
+
+**parasail_bf16-h200** - `AbhishekDarji/qg-bf16` at https://api.parasail.io/v1 (GPU price $3.25/h)
+
+| concurrency | requests | tokens each | out tok/s | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 | TPOT p95 | e2e p95 | errors | $/1M out tok | $/1k requests |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 64 | 64 | 171.9 | 0.229s | 0.342s | - | 2.1ms | 2.1ms | 0.471s | 0 | 5.25 | 0.3362 |
+| 16 | 128 | 64 | 1997.5 | 0.309s | 0.394s | - | 2.9ms | 3.6ms | 0.555s | 0 | 0.45 | 0.0289 |
+| 32 | 202 | 64 | 2802.8 | 0.356s | 0.825s | 0.860 | 3.6ms | 4.8ms | 1.091s | 54 | 0.32 | 0.0206 |
+| 64 | 297 | 64 | 3803.0 | 0.481s | 0.758s | 0.842 | 3.6ms | 5.1ms | 1.009s | 215 | 0.24 | 0.0152 |
+
+**parasail_fp8-h200-v2** - `qg-fp8-h200-v2` at https://api.parasail.io/v1 (GPU price $3.25/h)
+
+| concurrency | requests | tokens each | out tok/s | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 | TPOT p95 | e2e p95 | errors | $/1M out tok | $/1k requests |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 64 | 64 | 186.7 | 0.219s | 0.247s | - | 1.9ms | 2.0ms | 0.364s | 0 | 4.84 | 0.3095 |
+| 4 | 64 | 64 | 711.0 | 0.224s | 0.290s | - | 2.0ms | 2.2ms | 0.422s | 0 | 1.27 | 0.0813 |
+| 8 | 64 | 64 | 1295.0 | 0.240s | 0.308s | - | 2.3ms | 2.6ms | 0.450s | 0 | 0.70 | 0.0446 |
+| 16 | 120 | 64 | 2281.4 | 0.247s | 0.335s | - | 2.6ms | 3.0ms | 0.508s | 8 | 0.40 | 0.0253 |
+
+Batched: few requests that carry several prompts each. This is the throughput of the GPU with that many prompts at once, not the experience of that many users.
+
+| prompts at once | requests x prompts | prompts | out tok/s | request p50 | request p95 | errors | $/1M out tok |
+|---|---|---|---|---|---|---|---|
+| 16 | 8 x 2 | 128 | 2711.2 | 0.361s | 0.438s | 0 | 0.33 |
+| 64 | 8 x 8 | 512 | 7972.7 | 0.508s | 0.573s | 0 | 0.11 |
+| 128 | 8 x 16 | 1024 | 11333.8 | 0.715s | 0.759s | 0 | 0.08 |
+
+**parasail_gptq-h200-batched** - `qg-gptq-h200-batched` at https://api.parasail.io/v1 (GPU price $3.25/h)
+
+| concurrency | requests | tokens each | out tok/s | TTFT p50 | TTFT p95 | TTFT p99 | TPOT p50 | TPOT p95 | e2e p95 | errors | $/1M out tok | $/1k requests |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 64 | 64 | 167.6 | 0.224s | 0.331s | - | 2.3ms | 2.4ms | 0.481s | 0 | 5.39 | 0.3448 |
+| 4 | 64 | 64 | 639.0 | 0.228s | 0.297s | - | 2.5ms | 2.7ms | 0.461s | 0 | 1.41 | 0.0904 |
+| 8 | 64 | 64 | 1224.3 | 0.236s | 0.301s | - | 2.7ms | 3.2ms | 0.466s | 0 | 0.74 | 0.0472 |
+| 16 | 126 | 64 | 2155.7 | 0.259s | 0.336s | - | 3.2ms | 3.6ms | 0.517s | 2 | 0.42 | 0.0268 |
+
+Batched: few requests that carry several prompts each. This is the throughput of the GPU with that many prompts at once, not the experience of that many users.
+
+| prompts at once | requests x prompts | prompts | out tok/s | request p50 | request p95 | errors | $/1M out tok |
+|---|---|---|---|---|---|---|---|
+| 16 | 8 x 2 | 128 | 2374.6 | 0.395s | 0.443s | 0 | 0.38 |
+| 64 | 8 x 8 | 512 | 6927.0 | 0.585s | 0.634s | 0 | 0.13 |
+| 128 | 8 x 16 | 1024 | 9570.9 | 0.854s | 0.896s | 0 | 0.09 |
+
 ![output_tok_per_s](throughput.png)
 
 ![ttft_p95](ttft_p95.png)
@@ -166,6 +226,22 @@ Every checkpoint produces the same number of tokens per request and no prompt ca
 | local_ft_bf16_kv-auto | 86.4% | 86.4% | 99.4% | 0 |
 | local_int4_awq_kv-auto | 83.9% | 83.9% | 99.0% | 0 |
 | local_int4_gptq_kv-auto | 85.4% | 85.4% | 99.2% | 0 |
+| parasail_bf16-h200-batched | 87.0% | 87.0% | 98.5% | 0 |
+| parasail_bf16-h200 | 85.5% | 84.0% | 99.0% | 9 |
+| parasail_fp8-h200-v2 | 86.5% | 87.0% | 97.5% | 0 |
+| parasail_gptq-h200-batched | 85.5% | 85.5% | 98.0% | 0 |
+
+## 8. Parasail dedicated deployments
+
+| run | device | online after | create to stop | cost if billed by minute | cost if billed by started hour | stop confirmed | error |
+|---|---|---|---|---|---|---|---|
+| bf16-h200-batched | H200SXM | 107s | 4.4 min | $0.24 | $3.25 | True | - |
+| bf16-h200 | H200SXM | 138s | 4.9 min | $0.27 | $3.25 | True | - |
+| fp8-h200-batched | H200SXM | 122s | 3.8 min | $0.20 | $3.25 | True | RuntimeError: HTTP 429: b'{"id":"f86b49628914f7b2d7d3a700fcc34b9b","error":{"message":"Concurrent request limit reached. Increase number of replicas or the per-replica limit.","type":"rate_limit_exceeded","code":"429","request_id":"f86b49628914f7b2d7d3a700fcc34b9b"}}' |
+| fp8-h200-v2 | H200SXM | 92s | 4.3 min | $0.23 | $0.81 | True | - |
+| gptq-h200-batched | H200SXM | 122s | 4.9 min | $0.26 | $3.25 | True | - |
+
+The billing granularity is not documented; compare with the Parasail invoice.
 
 ## What these results do not show
 

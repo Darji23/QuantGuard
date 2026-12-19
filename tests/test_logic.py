@@ -179,6 +179,34 @@ def test_no_ledger_means_no_run(tmp_path):
         budget.Ledger(tmp_path / "none.json").check("a", 1.0, 10, 3.5)
 
 
+def test_checkpoint_without_weights_is_neither_uploaded_nor_deployed(tmp_path, monkeypatch):
+    import types
+    from quantguard import common
+    c = load_config(None, [f"run_dir={tmp_path}"])
+    d = c.ckpt("fp8_ct")
+    d.mkdir(parents=True)
+    (d / "config.json").write_text("{}")
+    calls = []
+    hf = types.SimpleNamespace(
+        create_repo=lambda *a, **k: calls.append("create"), repo_info=lambda r: types.SimpleNamespace(private=True),
+        upload_folder=lambda **k: calls.append("upload"), model_info=lambda r, files_metadata: types.SimpleNamespace(
+            siblings=[types.SimpleNamespace(rfilename="model.safetensors", size=online[0])]))
+    online = [4]
+    monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(HfApi=lambda token: hf))
+    monkeypatch.setattr(common, "source_ckpt", lambda cfg: "src")
+    monkeypatch.setattr(common, "check_derived", lambda *a: None)
+    monkeypatch.setattr(common, "get_splits", lambda cfg: None)
+    with pytest.raises(SystemExit, match="no weights"):
+        P.push_to_hf(c, "fp8_ct", "me/x")
+    assert calls == [] and "no weights" in P.preflight(c, "me/x", "fp8_ct")[0]
+    (d / "model.safetensors").write_bytes(b"1234")
+    P.push_to_hf(c, "fp8_ct", "me/x")
+    assert calls == ["create", "upload"] and c.load_result("push_fp8_ct")["repo_id"] == "me/x"
+    online[0] = 0                                                          # the upload lost the weights
+    with pytest.raises(SystemExit, match="push it again"):
+        P.push_to_hf(c, "fp8_ct", "me/x")
+
+
 # ---- load test under a request limit ----------------------------------------------------------------
 def test_batched_load_stays_under_a_request_limit(fake):
     import asyncio

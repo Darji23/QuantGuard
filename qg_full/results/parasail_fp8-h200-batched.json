@@ -1,0 +1,35 @@
+{
+  "device": {
+    "device": "H200SXM",
+    "count": 1,
+    "displayName": "H200SXM",
+    "cost": 3.25,
+    "estimatedSingleUserTps": 1043.8503081179774,
+    "estimatedSystemTps": 517.9397544772238,
+    "recommended": true,
+    "limitedContext": false,
+    "available": true,
+    "selected": true
+  },
+  "label": "fp8-h200-batched",
+  "model": "AbhishekDarji/qg-fp8",
+  "ckpt": "fp8_ct",
+  "price_per_hour": 3.25,
+  "deployment": {
+    "id": 558203,
+    "deploymentName": "qg-fp8-h200-batched",
+    "modelName": "AbhishekDarji/qg-fp8",
+    "engine": "VLLM",
+    "replicas": 1,
+    "scaleDownPolicy": "TIMER",
+    "scaleDownThreshold": 1440000,
+    "contextLength": 40960,
+    "createdAt": 1797657154139
+  },
+  "online_after_s": 122.31401062011719,
+  "error": "RuntimeError: HTTP 429: b'{\"id\":\"f86b49628914f7b2d7d3a700fcc34b9b\",\"error\":{\"message\":\"Concurrent request limit reached. Increase number of replicas or the per-replica limit.\",\"type\":\"rate_limit_exceeded\",\"code\":\"429\",\"request_id\":\"f86b49628914f7b2d7d3a700fcc34b9b\"}}'",
+  "stop_confirmed": true,
+  "minutes_from_create_to_stop": 3.756196443239848,
+  "cost_if_billed_by_minute": 0.20346064067549177,
+  "cost_worst_case": 3.25
+}
