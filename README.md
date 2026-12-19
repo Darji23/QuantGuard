@@ -2,72 +2,121 @@
 
 **Does quantization break what a customer fine-tuned, and what does it save on a given GPU?**
 
-I fine-tuned Qwen3-1.7B for tool calling, made FP8, INT4-AWQ and INT4-GPTQ versions of it, and measured accuracy, size and speed in
-vLLM on an NVIDIA L4 and on a hosted H200 (Parasail).
+I fine-tuned Qwen3-1.7B for tool calling, compressed it to FP8, INT4-GPTQ and INT4-AWQ, and measured accuracy, size and speed in vLLM on an
+NVIDIA L4 and on a hosted H200 (Parasail).
 
-**Main finding: the right format depends on the GPU and the traffic.** The same INT4-GPTQ model was **2.2x faster** than BF16 for a
-single user on an L4, and **no faster** on an H200. It cost about one point of
-accuracy, measured on the L4.
+**Main finding: the best format depends on the GPU.** For a single request, INT4-GPTQ generated tokens **2.17x** as fast as BF16 on the L4, and
+no faster on the H200 (0.89x). It cost 1.05 points of accuracy, measured on the L4.
 
-| Situation | Recommendation | Why |
-|---|---|---|
-| L4, up to about 16 parallel requests | **INT4-GPTQ** | 1.6-2.2x the throughput of BF16, 61% smaller |
-| L4, around 64 parallel requests | **FP8** | 1.35x the throughput of BF16 and the shortest waits |
-| H200, cost matters most | **FP8** | about 10% more throughput |
-| H200, accuracy matters most | **BF16** | this model is too small to gain much from compression there |
+| GPU and load | Choose | Throughput against BF16 | Change in exact calls (xLAM) |
+|---|---|---|---|
+| L4, 1 to 16 parallel requests | **INT4-GPTQ** | 1.55x to 2.23x | -1.05 points |
+| L4, 64 parallel requests | **FP8** | 1.35x | -1.10 points |
+| H200, lowest cost | **FP8** | 1.09x to 1.11x (64 to 128 prompts) | -1.10 points (measured on the L4) |
+| H200, highest accuracy | **BF16** | 1.00x | 0 |
 
 ## Results
 
-### Fine-tuning taught the skill, also for new functions
+**Exact call** means that every function name and every argument is right. CI is the 95% confidence interval. Changes are compared on the same
+questions with McNemar's exact test.
 
-Exact calls: the right function with every argument right. 95% confidence intervals in brackets.
+### 1. Fine-tuning
 
-| | Base model | Fine-tuned (BF16) |
-|---|---|---|
-| xLAM test, 2,000 questions | 71.7% (69.6-73.6) | **86.4%** (84.8-87.8) |
-| of these, functions never seen in training | 71.7% | **85.3%** |
-| BFCL, 1,000 questions (independent benchmark) | 88.1% | 89.3% (no significant change) |
+| Test | Questions | Base | Fine-tuned (BF16) | Change (95% CI) | p |
+|---|---|---|---|---|---|
+| xLAM | 2,000 | 71.65% | **86.35%** | +14.70 (+12.9 to +16.4) | < 0.001 |
+| xLAM, functions never seen in training | 1,000 | 71.70% | **85.30%** | +13.60 (+10.0 to +17.2)* | < 0.001 |
+| BFCL | 1,000 | 88.10% | 89.30% | +1.20 (-0.9 to +3.3) | 0.294 |
 
-### What compression costs and saves
+The gain holds for functions that were never in the training data. BFCL, an independent benchmark, shows no significant change.
+\* Treated as two independent samples, because the results are not stored per question for this subset. This makes the interval wider.
 
-Measured in vLLM 0.35.0 on one L4.
+### 2. Accuracy and size after compression
 
-| | BF16 | FP8 | INT4-GPTQ | INT4-AWQ |
+vLLM 0.35.0 on an L4. p-values are Holm-adjusted for three comparisons.
+
+|  | BF16 | FP8 | INT4-GPTQ | INT4-AWQ |
 |---|---|---|---|---|
-| Exact calls, xLAM | **86.4%** | 85.2% | 85.3% | 83.9% |
-| Change (95% interval) | | -1.1 (-1.7 to -0.5) | -1.1 (-1.8 to -0.3) | -2.5 (-3.4 to -1.5) |
-| Exact calls, BFCL | 89.3% | 89.5% | 89.1% | 86.9% |
-| Size of the weights | 3.44 GB | 2.03 GB | **1.35 GB** | **1.35 GB** |
-| Tokens/s, 1 request | 62 | 95 | **138** | **138** |
-| Tokens/s, 16 parallel | 656 | 901 | **1,018** | **1,024** |
-| Tokens/s, 64 parallel | 1,121 | **1,514** | 1,416 | 1,445 |
+| Bits, weights / activations | 16 / 16 | 8 / 8 | 4 / 16 | 4 / 16 |
+| Weights on disk | 3.44 GB | 2.03 GB (-41%) | 1.35 GB (-61%) | 1.35 GB (-61%) |
+| **xLAM**, exact calls | 86.35% | 85.25% | 85.30% | 83.90% |
+| Change in points (95% CI) | - | -1.10 (-1.7 to -0.5) | -1.05 (-1.8 to -0.3) | -2.45 (-3.4 to -1.5) |
+| Calls broken / fixed | - | 29 / 7 | 38 / 17 | 70 / 21 |
+| Adjusted p | - | < 0.001 | 0.006 | < 0.001 |
+| **BFCL**, exact calls | 89.30% | 89.50% | 89.10% | 86.90% |
+| Change in points (95% CI) | - | +0.20 (-0.6 to +1.0) | -0.20 (-1.2 to +0.8) | -2.40 (-3.9 to -0.9) |
+| Adjusted p | - | 1.000 | 1.000 | 0.006 |
 
-- All three xLAM drops are statistically significant. On BFCL only AWQ's is.
-- **At the same 4-bit size, the method matters.** GPTQ beat AWQ on both tests (+1.4 points, p = 0.009; +2.2 points, p = 0.006). Both used
-  the same tool, calibration data and symmetric number format. AWQ may do better with an asymmetric one.
-- **A general text metric would have picked the wrong one.** On WikiText, AWQ agreed with the original slightly more often than GPTQ
-  (83.4% against 82.4% of top-1 tokens), yet it lost more of the skill.
+- All three formats lose accuracy on xLAM. Only AWQ also loses on BFCL.
+- GPTQ beats AWQ at the same size: +1.40 points on xLAM (p = 0.009) and +2.20 on BFCL (p = 0.006). Both used the same tool, calibration data and
+  symmetric 4-bit format. An asymmetric format was not tested and may suit AWQ better.
+- General text did not predict this: on WikiText, AWQ picked the same next token as BF16 more often than GPTQ (83.4% against 82.4%).
 
-### The same models on a hosted H200
+### 3. Speed on the L4
 
-One Parasail dedicated H200 at $3.25 per hour. The second and third rows use requests that carry several prompts each.
+Output tokens per second, 64 tokens per request. In brackets: relative to BF16.
 
-| | BF16 | FP8 | INT4-GPTQ |
+| Parallel requests | BF16 | FP8 | INT4-GPTQ | INT4-AWQ |
+|---|---|---|---|---|
+| 1 | 62 | 95 (1.54x) | 138 (2.23x) | 138 (2.23x) |
+| 4 | 227 | 332 (1.46x) | 446 (1.96x) | 446 (1.96x) |
+| 16 | 656 | 901 (1.37x) | 1,018 (1.55x) | 1,024 (1.56x) |
+| 32 | 936 | 1,214 (1.30x) | 1,283 (1.37x) | 1,284 (1.37x) |
+| 64 | 1,121 | 1,514 (1.35x) | 1,416 (1.26x) | 1,445 (1.29x) |
+| p95 wait for the first token, 64 requests | 1.69 s | 0.82 s | 1.36 s | 1.01 s |
+
+INT4 is the fastest up to 32 requests, where INT4-GPTQ is 6% ahead of FP8. At 64, FP8 leads INT4-GPTQ by 7% and has the shortest wait.
+
+### 4. Speed on the H200
+
+Output tokens per second on one Parasail H200 at $3.25 per hour, network included. In brackets: relative to BF16.
+
+| Load | BF16 | FP8 | INT4-GPTQ |
 |---|---|---|---|
-| Time per token, 1 request | 2.1 ms | **1.9 ms** | 2.3 ms |
-| Tokens/s, 64 prompts at once | 7,337 | **7,973** | 6,927 |
-| Tokens/s, 128 prompts at once | 10,215 | **11,334** | 9,571 |
-| Cost per 1M output tokens, at 128 | $0.088 | **$0.080** | $0.094 |
-| Exact calls, 200 questions | 87.0% | 86.5% | 85.5% |
+| 1 request | 175 | 187 (1.07x) | 168 (0.96x) |
+| 4 requests | 666 | 711 (1.07x) | 639 (0.96x) |
+| 8 requests | 1,248 | 1,295 (1.04x) | 1,224 (0.98x) |
+| 64 prompts (8 requests x 8) | 7,337 | 7,973 (1.09x) | 6,927 (0.94x) |
+| 128 prompts (8 requests x 16) | 10,215 | 11,334 (1.11x) | 9,571 (0.94x) |
+| Cost per 1M output tokens, 128 prompts | $0.088 | $0.080 | $0.094 |
+| Exact calls, 200 xLAM questions | 87.0% | 86.5% | 85.5% |
 
-One full run per version. BF16 at 16 parallel requests differed by 9% between two runs, so treat gaps below about 10% as ties.
+- FP8 is the fastest at every load, INT4-GPTQ the slowest.
+- Each version had one full run. As a measure of the noise, two BF16 runs at 16 requests differed by 9% (1,997 and 2,183 tokens/s), which is
+  as large as most gaps in this table. Only the order is consistent.
+- 200 questions confirm that the hosted models work. They are too few to compare accuracy.
+- 16 requests are left out: the host refused 8 of 128 for FP8 and 2 of 128 for INT4-GPTQ.
 
-### Longer conversations in the same memory
+### 5. L4 against H200
 
-Storing the KV cache in FP8 raised its capacity from 131,584 to 248,832 tokens (**1.9x**). The model still found a tracking number from
-earlier in the conversation in 83 of 90 long traces, against 84 of 90 with the normal cache.
+| Speed relative to BF16 on the same GPU | L4 | H200 |
+|---|---|---|
+| FP8, time per token, 1 request | **1.45x** | 1.09x |
+| INT4-GPTQ, time per token, 1 request | **2.17x** | 0.89x |
+| FP8, throughput, 64 at once | **1.35x** | 1.09x |
+| INT4-GPTQ, throughput, 64 at once | **1.26x** | 0.94x |
+| *BF16 itself, 1 request* | 14.8 ms per token | 2.1 ms per token |
+| *BF16 itself, 64 at once* | 1,121 tokens/s | 7,337 tokens/s |
 
-Full report with all tables: [REPORT.md](qg_full/report/REPORT.md). Raw data: [results](qg_full/results).
+- Compression helps much more on the L4. INT4-GPTQ has no speed advantage on the H200.
+- Likely reason, not measured: by specification, an L4 reads memory at 300 GB/s and an H200 at 4,800 GB/s. On the L4, reading the weights limits the speed, so
+  smaller weights help. On the H200 this model is too small for that.
+- Time per token is the median after the first token, so it leaves out the network. It differs slightly from the tokens per second above, which
+  include the wait for the first token.
+- 64 at once means 64 requests on the L4, and 8 requests with 8 prompts each on the H200.
+
+### 6. FP8 KV cache
+
+BF16 model on the L4. The model must repeat a tracking number from earlier in a synthetic conversation.
+
+| KV cache | Capacity | Short (about 4k tokens) | Medium (about 12k) | Long (up to 24.8k) | Total |
+|---|---|---|---|---|---|
+| BF16 | 131,584 tokens | 30 / 30 | 29 / 30 | 25 / 30 | 84 / 90 |
+| FP8 | 248,832 tokens | 30 / 30 | 29 / 30 | 24 / 30 | 83 / 90 |
+
+The FP8 cache holds 1.89x as many tokens and failed on one more conversation. 90 conversations are too few to rule out a loss of several points.
+
+All tables: [REPORT.md](qg_full/report/REPORT.md). Raw data: [results](qg_full/results).
 
 ## How the test stays honest
 
@@ -175,13 +224,12 @@ the command.
 
 ## Limits
 
-- One model, one fine-tune, one random seed and one skill. Larger models will gain more from compression on a large GPU.
-- Speeds were measured once per version and belong to that GPU.
-- FP8 scored between 85.2% and 86.0% in three runs, so its loss is about 0.4 to 1.1 points.
-- Parasail refused some requests at 32 or more in parallel, so heavier load was tested with batched requests. That measures the GPU, not the
-  experience of that many users.
-- BFCL is scored with my implementation of its rules and my prompt, not the official leaderboard.
-- The FP8 KV cache ran without calibrated scales, on synthetic conversations, with BF16 weights.
-- Generated calls are compared with the expected ones, never executed.
+- One model, one fine-tune, one random seed, one skill. Other models and GPUs can give another answer.
+- Each speed was measured once, and belongs to that GPU.
+- FP8 scored 85.25%, 85.70% and 85.95% on the same 2,000 questions in three runs, so its loss is 0.4 to 1.1 points.
+- Batched requests measure the throughput of the GPU, not what that many separate users would experience.
+- BFCL uses my implementation of its rules and my prompt. These are not official leaderboard scores.
+- The FP8 KV cache had no calibrated scales and was not tested together with a compressed model.
+- Function calls are compared with the expected ones, never executed.
 
 More: [RUNBOOK.md](RUNBOOK.md) for the next checkpoint.
