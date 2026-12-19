@@ -15,6 +15,60 @@ no faster on the H200 (0.89x). It cost 1.05 points of accuracy, measured on the 
 | H200, lowest cost | **FP8** | 1.09x to 1.11x (64 to 128 prompts) | -1.10 points (measured on the L4) |
 | H200, highest accuracy | **BF16** | 1.00x | 0 |
 
+## Use the models
+
+The three models are public on Hugging Face. Each page has the results, the prompt format and the limits.
+
+| Model | Best for | Weights | Exact calls (xLAM) | Model card |
+|---|---|---|---|---|
+| [qg-int4-gptq](https://huggingface.co/AbhishekDarji/qg-int4-gptq) | L4, 1 to 16 parallel requests | 1.35 GB | 85.30% | [card](model_cards/qg-int4-gptq.md) |
+| [qg-fp8](https://huggingface.co/AbhishekDarji/qg-fp8) | L4 at 64 requests, H200 | 2.03 GB | 85.25% | [card](model_cards/qg-fp8.md) |
+| [qg-bf16](https://huggingface.co/AbhishekDarji/qg-bf16) | Highest accuracy | 3.44 GB | 86.35% | [card](model_cards/qg-bf16.md) |
+
+Start a server on a GPU:
+
+```bash
+pip install vllm==0.35.0
+vllm serve AbhishekDarji/qg-int4-gptq
+```
+
+Then send it your tools and a question. Keep this system prompt: the models were trained with it, and the API's own `tools=` parameter was not tested.
+
+```python
+import json
+from openai import OpenAI
+
+tools = [{
+    "name": "get_weather",
+    "description": "Get the current weather for a city.",
+    "parameters": {
+        "city": {"description": "Name of the city.", "type": "str"},
+        "unit": {"description": "celsius or fahrenheit.", "type": "str, optional", "default": "celsius"},
+    },
+}]
+system = (
+    "You are a function-calling assistant. You can call these tools:\n" + json.dumps(tools, ensure_ascii=False) + "\n\n"
+    "Reply with ONLY a JSON list of tool calls, for example "
+    '[{"name": "tool_name", "arguments": {"arg": "value"}}]. Reply [] if no tool fits.'
+)
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")
+answer = client.chat.completions.create(
+    model="AbhishekDarji/qg-int4-gptq",
+    messages=[{"role": "system", "content": system},
+              {"role": "user", "content": "What is the weather in Paris and in Tokyo, in fahrenheit?"}],
+    temperature=0,
+    max_tokens=256,
+    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+)
+print(answer.choices[0].message.content)
+```
+
+The correct answer is
+`[{"name": "get_weather", "arguments": {"city": "Paris", "unit": "fahrenheit"}}, {"name": "get_weather", "arguments": {"city": "Tokyo", "unit": "fahrenheit"}}]`.
+
+These are research models with one skill. Check every call before you run it. The weights are Apache 2.0, like Qwen3-1.7B. The training data (xLAM) is
+CC BY 4.0, and its authors release it for research purposes only. INT4-AWQ is not published: it was less accurate than GPTQ at the same size.
+
 ## Results
 
 **Exact call** means that every function name and every argument is right. CI is the 95% confidence interval. Changes are compared on the same
