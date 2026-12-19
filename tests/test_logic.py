@@ -201,6 +201,32 @@ def test_batched_load_stays_under_a_request_limit(fake):
     assert asyncio.run(B._batched(ep, prompt, [64], 8, 8, True, deadline=time.time() - 1)) == []
 
 
+def test_waits_for_an_endpoint_that_is_online_but_not_ready(fake, monkeypatch):
+    import asyncio
+    import quantguard.bench as B
+    real = B._until_ready
+    monkeypatch.setattr(B, "_until_ready", lambda *a: real(*a, timeout=2, pause=0.05))
+    ep = B.Endpoint(f"{URL}/v1", "qg")
+    _state(refuse_first=20)                                                # what stopped the first FP8 run
+    rows = asyncio.run(B._sweep(ep, lambda i: f"p {i}", [1, 8], 16, 8, True))
+    assert [r["errors"] for r in rows] == [0, 0] and _state()["refuse_first"] == 0
+    _state(refuse_first=10 ** 6)                                           # never ready: give up, so that it gets stopped
+    with pytest.raises(RuntimeError, match="429"):
+        asyncio.run(B._sweep(ep, lambda i: f"p {i}", [1], 16, 8, True))
+
+
+def test_shorter_time_limits_reserve_less(tmp_path):
+    led = budget.Ledger(tmp_path / "l.json")
+    led.init(25)
+    for x in "abc":                                                        # the three runs so far, at the old estimate
+        led.reserve(x, 3.25, 57, 3.5)
+        led.close(x)
+    new = budget.Ledger(tmp_path / "l.json", round_minutes=15)
+    assert new.available() == 5.25 and new.reserve("fp8", 3.25, 30, 3.5) == 1.625
+    new.close("fp8")
+    assert new.reserve("gptq", 3.25, 30, 3.5) == 1.625 and new.spent() <= 15
+
+
 # ---- a whole deployment against the fake Parasail ---------------------------------------------------
 @pytest.fixture()
 def fake(tmp_path, monkeypatch):

@@ -166,6 +166,37 @@ async def _batched(ep, make_prompt, levels, requests_at_once, max_tokens, ignore
     return out
 
 
+NOT_READY = ("HTTP 404", "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504")
+
+
+async def _until_ready(ep, client, make_prompt, at_once, timeout=240, pause=5):
+    """A host can report a deployment as online before its gateway lets requests through. Wait until `at_once` requests
+    in parallel succeed twice in a row. Raises only if not even a single request works by the end."""
+    t0, good, any_ok, last = time.time(), 0, False, None
+    while True:
+        rs = await asyncio.gather(*(ep.stream_completion(client, make_prompt(i), 4) for i in range(at_once)),
+                                  return_exceptions=True)
+        errors = [r for r in rs if isinstance(r, Exception)]
+        for e in errors:
+            if "HTTP 400" in str(e) or "HTTP 422" in str(e):
+                return                                   # it answers, but dislikes a parameter: _warm_up sorts that out
+            if not isinstance(e, httpx.HTTPError) and not any(s in str(e) for s in NOT_READY):
+                raise e                                  # for example a wrong key: waiting would not help
+        any_ok = any_ok or len(errors) < len(rs)
+        good = 0 if errors else good + 1
+        if good == 2:
+            return
+        if errors:
+            last = errors[0]
+            if time.time() - t0 > timeout:
+                if any_ok:
+                    print(f"  still refusing some of {at_once} parallel requests; going on", flush=True)
+                    return
+                raise last
+            print(f"  endpoint not ready yet ({len(errors)} of {at_once} refused), trying again", flush=True)
+            await asyncio.sleep(pause)
+
+
 async def _warm_up(ep, client, prompt, ignore_eos):
     """Two uncounted requests. Also finds out which optional parameters the server accepts."""
     for flag in (None, "stream_usage", "allow_ignore_eos"):
@@ -192,6 +223,7 @@ async def _sweep(ep, make_prompt, levels, n_per_level, max_tokens, ignore_eos, d
     async with httpx.AsyncClient(timeout=ep.timeout, limits=limits) as client:
         if deadline is not None and left() <= 0:
             return out
+        await asyncio.wait_for(_until_ready(ep, client, make_prompt, min(8, max(levels))), left())
         await asyncio.wait_for(_warm_up(ep, client, make_prompt(0), ignore_eos), left())
         for c in levels:
             if deadline is not None and left() <= 0:

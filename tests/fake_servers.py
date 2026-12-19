@@ -8,7 +8,7 @@ from aiohttp import web
 
 ANSWER = json.dumps([{"name": "get_weather", "arguments": {"city": "Paris", "unit": "celsius"}}])
 STATE = {"polls": 0, "status": "STARTING", "created": 0, "pause_failures": 0, "never_online": False,
-         "ignore_pause": False, "limit": None, "open": 0, "no_lists": False, "max_batch": 0, "create_status": 200, "body": None}
+         "ignore_pause": False, "limit": None, "open": 0, "no_lists": False, "refuse_first": 0, "max_batch": 0, "create_status": 200, "body": None}
 NAME = "qg"
 
 
@@ -18,6 +18,9 @@ async def models(_):
 
 async def completions(req):
     """Refuses requests above STATE["limit"], like Parasail, and answers a list of prompts with one choice each."""
+    if STATE["refuse_first"] > 0:                  # online, but the gateway is not ready
+        STATE["refuse_first"] -= 1
+        return web.json_response({"error": {"message": "Concurrent request limit reached."}}, status=429)
     if STATE["limit"] is not None and STATE["open"] >= STATE["limit"]:
         return web.json_response({"error": {"message": "Concurrent request limit reached."}}, status=429)
     STATE["open"] += 1
