@@ -104,6 +104,68 @@ class Endpoint:
         return r.json()["choices"][0]["text"]
 
 
+async def _batched(ep, make_prompt, levels, requests_at_once, max_tokens, ignore_eos, deadline=None):
+    """Throughput with many prompts on the GPU but few requests open: every request carries a list of prompts.
+
+    For hosts that refuse more than a few requests at once. It measures what the GPU can do with that many sequences, not
+    what that many separate users would experience, so there is no time to first token here.
+    A host that does not support lists gives rows with errors, never an exception: the paid run goes on.
+    """
+    out = []
+    limits = httpx.Limits(max_connections=requests_at_once + 4, max_keepalive_connections=requests_at_once + 4)
+    async with httpx.AsyncClient(timeout=ep.timeout, limits=limits) as client:
+        for total in levels:
+            size = max(1, total // requests_at_once)
+            n = 8 * requests_at_once
+            sem, errors = asyncio.Semaphore(requests_at_once), []
+
+            # rendered before the clock starts: this is our own work, not the server's
+            batches = [[make_prompt(i * size + j) for j in range(size)] for i in range(n)]
+
+            async def one(i):
+                body = {"model": ep.model, "prompt": batches[i], "max_tokens": max_tokens, "temperature": 0}
+                if ignore_eos and ep.allow_ignore_eos:
+                    body["ignore_eos"] = True
+                async with sem:
+                    t0 = time.perf_counter()
+                    try:
+                        r = await client.post(f"{ep.base}/completions", json=body, headers=ep.headers)
+                        if r.status_code != 200:
+                            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:300]}")
+                        j = r.json()
+                        if len(j["choices"]) != size:
+                            raise RuntimeError(f"{size} prompts sent, {len(j['choices'])} answers returned")
+                        u = j["usage"]
+                        return time.perf_counter() - t0, u["completion_tokens"], u["prompt_tokens"]
+                    except Exception as e:   # noqa: BLE001
+                        errors.append(repr(e)[:200])
+                        return None
+
+            t0 = time.perf_counter()
+            left = None if deadline is None else deadline - time.time()
+            if left is not None and left <= 0:
+                print(f"  stopping before {total} batched prompts: time budget reached")
+                break
+            try:
+                rs = [r for r in await asyncio.wait_for(asyncio.gather(*(one(i) for i in range(n))), left) if r]
+            except asyncio.TimeoutError:
+                print(f"  {total} batched prompts: cut off by the time budget and not reported")
+                break
+            wall = time.perf_counter() - t0
+            out_tok, in_tok = sum(r[1] for r in rs), sum(r[2] for r in rs)
+            row = {"prompts_at_once": size * requests_at_once, "requests_at_once": requests_at_once,
+                   "prompts_per_request": size, "prompts": size * len(rs), "errors": len(errors), "wall_s": wall,
+                   "output_tok_per_s": out_tok / wall, "total_tok_per_s": (out_tok + in_tok) / wall,
+                   "req_per_s": size * len(rs) / wall, "mean_out_tokens": out_tok / max(1, size * len(rs)),
+                   "request_p50": _pct([r[0] for r in rs], 50), "request_p95": _pct([r[0] for r in rs], 95),
+                   "error_samples": errors[:3]}
+            out.append(row)
+            print(f"  batched {row['prompts_at_once']:>3} prompts ({requests_at_once} requests x {size}): "
+                  f"{row['output_tok_per_s']:8.1f} out tok/s | request p50 {row['request_p50'] or 0:.3f}s "
+                  f"p95 {row['request_p95'] or 0:.3f}s | errors {len(errors)}", flush=True)
+    return out
+
+
 async def _warm_up(ep, client, prompt, ignore_eos):
     """Two uncounted requests. Also finds out which optional parameters the server accepts."""
     for flag in (None, "stream_usage", "allow_ignore_eos"):
@@ -180,7 +242,8 @@ def add_costs(rows, price_per_hour):
     return rows
 
 
-def load_test(cfg, endpoint, label, price_per_hour=None, levels=None, n_per_level=None, deadline=None, info=None):
+def load_test(cfg, endpoint, label, price_per_hour=None, levels=None, n_per_level=None, deadline=None, info=None,
+              batched=None, batched_requests=8):
     b = cfg["bench"]
     splits = get_splits(cfg)
     src = source_ckpt(cfg)
@@ -194,10 +257,12 @@ def load_test(cfg, endpoint, label, price_per_hour=None, levels=None, n_per_leve
 
     rows = asyncio.run(_sweep(endpoint, make_prompt, levels or b["concurrency"],
                               n_per_level or b["requests_per_level"], b["max_tokens"], b["ignore_eos"], deadline))
+    more = asyncio.run(_batched(endpoint, make_prompt, batched or [], batched_requests, b["max_tokens"], b["ignore_eos"],
+                                deadline))
     res = {"label": label, "endpoint": endpoint.base, "model": endpoint.model, "gpu_price_per_hour": price_per_hour,
            "max_tokens": b["max_tokens"], "ignore_eos": b["ignore_eos"] and endpoint.allow_ignore_eos,
            "prefix_cache": "defeated with a random id at the start of every prompt", "key": run_key(cfg, src),
-           "sweep": add_costs(rows, price_per_hour), **(info or {})}
+           "sweep": add_costs(rows, price_per_hour), "batched": add_costs(more, price_per_hour), **(info or {})}
     cfg.save_result(f"bench_{label}", res)
     return res
 

@@ -30,6 +30,8 @@ need([r["requests"] for r in b["sweep"]] == [8, 32] and not any(r["errors"] for 
 p = R["parasail_fp8_h100"]
 need(p["stop_confirmed"] is True and "error" not in p, "deployment was confirmed stopped")
 need(p["bench"]["sweep"] and p["endpoint_eval"]["errors"] == 0, "deployment was tested")
+need([r["prompts_at_once"] for r in p["bench"]["batched"]] == [8, 16]
+     and not any(r["errors"] for r in p["bench"]["batched"]), "batched load test")
 L = json.loads((run / "parasail_ledger.json").read_text())
 need([e["state"] for e in L["entries"]].count("closed") == len(L["entries"]) == 2, "ledger has both costs, none open")
 text = "".join(f.read_text() for f in (run / "results").glob("*.json"))

@@ -8,7 +8,7 @@ from aiohttp import web
 
 ANSWER = json.dumps([{"name": "get_weather", "arguments": {"city": "Paris", "unit": "celsius"}}])
 STATE = {"polls": 0, "status": "STARTING", "created": 0, "pause_failures": 0, "never_online": False,
-         "ignore_pause": False, "create_status": 200, "body": None}
+         "ignore_pause": False, "limit": None, "open": 0, "no_lists": False, "max_batch": 0, "create_status": 200, "body": None}
 NAME = "qg"
 
 
@@ -17,7 +17,27 @@ async def models(_):
 
 
 async def completions(req):
+    """Refuses requests above STATE["limit"], like Parasail, and answers a list of prompts with one choice each."""
+    if STATE["limit"] is not None and STATE["open"] >= STATE["limit"]:
+        return web.json_response({"error": {"message": "Concurrent request limit reached."}}, status=429)
+    STATE["open"] += 1
+    try:
+        return await _completions(req)
+    finally:
+        STATE["open"] -= 1
+
+
+async def _completions(req):
     body = await req.json()
+    if isinstance(body["prompt"], list):
+        if STATE["no_lists"]:
+            return web.json_response({"error": {"message": "prompt must be a string"}}, status=400)
+        STATE["max_batch"] = max(STATE["max_batch"], len(body["prompt"]) * STATE["open"])
+        await asyncio.sleep(0.05)
+        n = len(body["prompt"])
+        assert len(set(body["prompt"])) == n
+        return web.json_response({"choices": [{"index": i, "text": "x"} for i in range(n)],
+                                  "usage": {"prompt_tokens": 50 * n, "completion_tokens": body["max_tokens"] * n}})
     if not body.get("stream"):
         return web.json_response({"choices": [{"text": ANSWER}], "usage": {"prompt_tokens": 10, "completion_tokens": 9}})
     resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})

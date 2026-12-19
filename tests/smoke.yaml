@@ -14,4 +14,4 @@ kvcache: {checkpoint: ft_bf16, dtypes: [auto, fp8, nvfp4], lengths: [300, 700], 
 bench: {concurrency: [1, 4], requests_per_level: 6, max_tokens: 16, port: 8011}
 parasail: {api_base: "http://localhost:8765/v1", control_base: "http://localhost:8765/api/v1",
            n_generated_prompts: 6, gen_concurrency: 3, startup_minutes: 2, test_minutes: 5, poll_seconds: 0.2, eval_n: 8,
-           bench_concurrency: [1, 2], bench_requests_per_level: 4}
+           bench_concurrency: [1, 2], batched_prompts: [8, 16], bench_requests_per_level: 4}

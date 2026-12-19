@@ -209,7 +209,8 @@ def deploy_and_test(cfg, model, ckpt, device_match, label, yes=False, dry_run=Fa
         deadline = time.time() + p["test_minutes"] * 60
         # the load test first: it is the number that can't be measured locally
         record["bench"] = load_test(cfg, ep, f"parasail_{label}", price, p["bench_concurrency"],
-                                    p["bench_requests_per_level"], deadline, info={"ckpt": ckpt, "model": name})
+                                    p["bench_requests_per_level"], deadline, info={"ckpt": ckpt, "model": name},
+                                    batched=p["batched_prompts"], batched_requests=p["batched_requests"])
         record["endpoint_eval"] = endpoint_eval(cfg, ep, f"parasail_{label}", n=p["eval_n"], deadline=deadline,
                                                 concurrency=p["eval_concurrency"], info={"ckpt": ckpt})
     except BaseException as e:

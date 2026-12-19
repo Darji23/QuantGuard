@@ -179,6 +179,28 @@ def test_no_ledger_means_no_run(tmp_path):
         budget.Ledger(tmp_path / "none.json").check("a", 1.0, 10, 3.5)
 
 
+# ---- load test under a request limit ----------------------------------------------------------------
+def test_batched_load_stays_under_a_request_limit(fake):
+    import asyncio
+    import quantguard.bench as B
+    ep = B.Endpoint(f"{URL}/v1", "qg")
+    prompt = lambda i: f"prompt {i}"                                       # noqa: E731
+    _state(limit=16)
+    plain = asyncio.run(B._sweep(ep, prompt, [16, 32], 64, 8, True))
+    assert plain[0]["errors"] == 0 and plain[1]["errors"] > 0              # what happened on Parasail
+    rows = asyncio.run(B._batched(ep, prompt, [16, 64, 128], 8, 8, True))
+    assert [(r["prompts_at_once"], r["prompts"], r["errors"], r["mean_out_tokens"]) for r in rows] == [
+        (16, 128, 0, 8.0), (64, 512, 0, 8.0), (128, 1024, 0, 8.0)]
+    assert _state()["max_batch"] == 128
+    slow = lambda i: time.sleep(0.002) or f"slow {i}"                      # noqa: E731
+    row = asyncio.run(B._batched(ep, slow, [128], 8, 8, True))[0]
+    assert row["wall_s"] < 1.5                                             # 2 s of prompt building is not in the time
+    _state(no_lists=True)                                                  # a host without this feature: errors, no crash
+    rows = asyncio.run(B._batched(ep, prompt, [64], 8, 8, True))
+    assert rows[0]["errors"] == 64 and rows[0]["prompts"] == 0
+    assert asyncio.run(B._batched(ep, prompt, [64], 8, 8, True, deadline=time.time() - 1)) == []
+
+
 # ---- a whole deployment against the fake Parasail ---------------------------------------------------
 @pytest.fixture()
 def fake(tmp_path, monkeypatch):

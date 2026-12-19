@@ -75,6 +75,8 @@ DEFAULTS = {
         "min_same_output_rate": 0.9,            # local endpoint check must reach this before anything is deployed
         # Parasail refuses requests above its per-replica limit (HTTP 429): a new deployment accepted 16, not 32
         "eval_n": 200, "eval_concurrency": 8, "bench_concurrency": [1, 4, 8, 16], "bench_requests_per_level": 64,
+        # heavier load within that limit: 8 requests at once that carry several prompts each (16, 64, 128 on the GPU)
+        "batched_prompts": [16, 64, 128], "batched_requests": 8,
         "create_extra": {},                     # more fields for the create request, e.g. a higher request limit
     },
 }

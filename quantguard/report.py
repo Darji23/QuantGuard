@@ -268,7 +268,8 @@ def run(cfg):
     if bench:
         md += ["## 6. Serving under load", "",
                "Every checkpoint produces the same number of tokens per request and no prompt can come from a prefix cache. "
-               "Cost assumes the GPU is kept busy at that concurrency. p99 is shown only for 200 or more requests.", ""]
+               "Cost assumes the GPU is kept busy at that concurrency. p99 is shown only for 200 or more requests. "
+               "Where a row has errors, the server refused some requests: its speed is not comparable and not plotted.", ""]
         for k, v in bench:
             md += [f"**{v['label']}** - `{v['model']}` at {v['endpoint']} ("
                    + (f"GPU price ${v['gpu_price_per_hour']}/h" if v.get("gpu_price_per_hour") else "no GPU price given")
@@ -283,6 +284,16 @@ def run(cfg):
                           f"{_f(r['e2e_p95'])}s | {r['errors']} | {_f(r.get('usd_per_1m_output_tokens'), 2)} | "
                           f"{_f(r.get('usd_per_1k_requests'), 4)} |")
             md.append("")
+            if v.get("batched"):
+                md += ["Batched: few requests that carry several prompts each. This is the throughput of the GPU with that many "
+                       "prompts at once, not the experience of that many users.", "",
+                       "| prompts at once | requests x prompts | prompts | out tok/s | request p50 | request p95 | errors | "
+                       "$/1M out tok |", "|---|---|---|---|---|---|---|---|"]
+                for r in v["batched"]:
+                    md.append(f"| {r['prompts_at_once']} | {r['requests_at_once']} x {r['prompts_per_request']} | {r['prompts']} | "
+                              f"{_f(r['output_tok_per_s'], 1)} | {_f(r['request_p50'])}s | {_f(r['request_p95'])}s | {r['errors']} | "
+                              f"{_f(r.get('usd_per_1m_output_tokens'), 2)} |")
+                md.append("")
         for metric, title, ylabel, fname in [("output_tok_per_s", "Throughput vs concurrency", "output tokens/s",
                                               "throughput.png"),
                                              ("ttft_p95", "p95 time to first token vs concurrency", "seconds",
@@ -290,7 +301,7 @@ def run(cfg):
             fig, ax = plt.subplots(figsize=(6.5, 3.4))
             for i, (k, v) in enumerate(bench[:8]):
                 xs = [r["concurrency"] for r in v["sweep"]]
-                ax.plot(xs, [r[metric] or float("nan") for r in v["sweep"]], marker="o", markersize=5, linewidth=2,
+                ax.plot(xs, [float("nan") if r["errors"] else r[metric] or float("nan") for r in v["sweep"]], marker="o", markersize=5, linewidth=2,
                         color=SERIES[i], label=v["label"])
             ax.set_xscale("log", base=2)
             ticks = sorted({r["concurrency"] for _, v in bench[:8] for r in v["sweep"]})
