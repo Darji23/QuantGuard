@@ -73,7 +73,9 @@ DEFAULTS = {
         "startup_minutes": 25, "test_minutes": 22,   # together with 10 min for stopping this stays under one hour
         "poll_seconds": 15,
         "min_same_output_rate": 0.9,            # local endpoint check must reach this before anything is deployed
-        "eval_n": 200, "bench_concurrency": [1, 8, 32], "bench_requests_per_level": 64,
+        # Parasail refuses requests above its per-replica limit (HTTP 429): a new deployment accepted 16, not 32
+        "eval_n": 200, "eval_concurrency": 8, "bench_concurrency": [1, 4, 8, 16], "bench_requests_per_level": 64,
+        "create_extra": {},                     # more fields for the create request, e.g. a higher request limit
     },
 }
 

@@ -224,6 +224,26 @@ def test_deploy_stops_and_settles(fake):
     assert rec["stop_confirmed"] and _state()["status"] == "OFFLINE" and P.ledger(c).spent() == 2.75
 
 
+def test_saved_results_hold_no_personal_details_and_extra_fields_are_sent(fake):
+    c, _ = fake
+    c["parasail"]["create_extra"] = {"limitField": 128}
+    rec = _run(c)
+    saved = (Path(c["run_dir"]) / "results" / "parasail_t_1.json").read_text()
+    assert rec["deployment"]["limitField"] == 128
+    assert not any(x in saved for x in ("owner@example.com", "Some Owner", "acct-x"))
+
+
+def test_extra_fields_cannot_weaken_the_budget(fake):
+    c, _ = fake
+    for bad in ({"scaleDownPolicy": "NONE"}, {"replicas": 8}, {"autoscaling": True}):
+        c["parasail"]["create_extra"] = bad
+        with pytest.raises(SystemExit):
+            _run(c)
+        with pytest.raises(SystemExit):
+            Control(f"{URL}/api/v1").create("n", "m", {}, 24, extra=bad)
+    assert _state()["created"] == 0 and P.ledger(c).spent() == 0
+
+
 def test_dry_run_creates_nothing(fake):
     c, _ = fake
     _run(c, dry_run=True)
@@ -313,7 +333,7 @@ def test_watchdog_stops_deployment_when_program_is_killed(fake, tmp_path):
 
 def test_secrets_are_removed_from_saved_results(monkeypatch):
     monkeypatch.setenv("HF_READ_TOKEN", "hf_abc")
-    out = json.dumps(P.redact({"modelAccessKey": "zzz", "a": ["error with hf_abc inside"]}))
+    out = json.dumps(P.redact({"modelAccessKey": "zzz", "creatorEmail": "zzz", "creatorUserId": 44, "a": ["error with hf_abc inside"]}))
     assert "zzz" not in out and "hf_abc" not in out
 
 

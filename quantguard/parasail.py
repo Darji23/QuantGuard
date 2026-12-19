@@ -23,7 +23,7 @@ import httpx
 
 from quantguard import data as D
 from quantguard.budget import Ledger
-from quantguard.parasail_api import ApiError, Control, api_key
+from quantguard.parasail_api import ApiError, Control, api_key, check_extra
 
 STOP_MINUTES = 10
 
@@ -50,10 +50,10 @@ def hf_read_token():
 
 
 def redact(obj):
-    """Remove secrets before a reply is saved: results are meant to be published."""
+    """Remove secrets and personal details before a reply is printed or saved."""
     secrets = [v for k in ("HF_TOKEN", "HF_READ_TOKEN", "PARASAIL_API_KEY") if (v := os.environ.get(k))]
     if isinstance(obj, dict):
-        return {k: "<redacted>" if re.search(r"key|token|secret", str(k), re.I) and isinstance(v, str) else redact(v)
+        return {k: "<redacted>" if re.search(r"key|token|secret|email|creator|account", str(k), re.I) and v is not None else redact(v)
                 for k, v in obj.items()}
     if isinstance(obj, list):
         return [redact(v) for v in obj]
@@ -61,6 +61,16 @@ def redact(obj):
         for sec in secrets:
             obj = obj.replace(sec, "<redacted>")
     return obj
+
+
+PUBLIC_FIELDS = ("id", "deploymentName", "modelName", "engine", "replicas", "scaleDownPolicy", "scaleDownThreshold",
+                 "contextLength", "createdAt")
+
+
+def public_deployment(d, extra=()):
+    """The part of a deployment reply that goes into the results, which are meant to be published. The full reply holds
+    the owner's name, email and account."""
+    return {k: d[k] for k in (*PUBLIC_FIELDS, *extra) if k in d}
 
 
 def _device_list(resp):
@@ -139,6 +149,8 @@ def deploy_and_test(cfg, model, ckpt, device_match, label, yes=False, dry_run=Fa
     from quantguard.bench import Endpoint, endpoint_eval, load_test
     p = cfg["parasail"]
     ctl, led, token = control(cfg), ledger(cfg), hf_read_token()
+    extra = dict(p["create_extra"] or {})
+    check_extra(extra)                                  # before anything is reserved
     minutes = p["startup_minutes"] + p["test_minutes"] + STOP_MINUTES
     name = re.sub(r"[^a-z0-9-]+", "-", f"qg-{label}".lower()).strip("-")[:40].strip("-")
 
@@ -173,7 +185,7 @@ def deploy_and_test(cfg, model, ckpt, device_match, label, yes=False, dry_run=Fa
     dep_id = done = None
     try:
         try:
-            created = ctl.create(name, model, dev, p["test_minutes"] + 2, token)
+            created = ctl.create(name, model, dev, p["test_minutes"] + 2, token, extra=extra)
         except ApiError as e:
             if 400 <= e.status < 500 and e.status not in (408, 409, 429):
                 led.release(label)                      # refused: there is no deployment and no bill
@@ -184,7 +196,10 @@ def deploy_and_test(cfg, model, ckpt, device_match, label, yes=False, dry_run=Fa
         led.set_id(label, dep_id)
         done = _start_watchdog(cfg, dep_id, t_start + (p["startup_minutes"] + p["test_minutes"] + 2) * 60, label)
         print(f"[parasail] created deployment {dep_id} ({name})")
-        record["deployment"] = redact(created)
+        record["deployment"] = public_deployment(created, extra)
+        for k, v in extra.items():
+            if created.get(k) != v:
+                print(f"[parasail] WARNING: asked for {k}={v!r}, Parasail's reply says {created.get(k)!r}")
         d = ctl.wait_online(dep_id, p["startup_minutes"] * 60, p["poll_seconds"])
         record["online_after_s"] = time.time() - t_start
         alias = d.get("externalAlias") or created.get("externalAlias")
@@ -194,9 +209,9 @@ def deploy_and_test(cfg, model, ckpt, device_match, label, yes=False, dry_run=Fa
         deadline = time.time() + p["test_minutes"] * 60
         # the load test first: it is the number that can't be measured locally
         record["bench"] = load_test(cfg, ep, f"parasail_{label}", price, p["bench_concurrency"],
-                                    p["bench_requests_per_level"], deadline, info={"ckpt": ckpt})
+                                    p["bench_requests_per_level"], deadline, info={"ckpt": ckpt, "model": name})
         record["endpoint_eval"] = endpoint_eval(cfg, ep, f"parasail_{label}", n=p["eval_n"], deadline=deadline,
-                                                info={"ckpt": ckpt})
+                                                concurrency=p["eval_concurrency"], info={"ckpt": ckpt})
     except BaseException as e:
         record["error"] = redact(f"{type(e).__name__}: {e}")
         raise

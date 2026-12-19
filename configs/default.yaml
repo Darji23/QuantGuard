@@ -58,5 +58,5 @@ parasail:
   max_dollars: 3.5                # worst case for one deployment
   startup_minutes: 25
   test_minutes: 22
-  bench_concurrency: [1, 8, 32]
+  bench_concurrency: [1, 4, 8, 16]   # a new deployment refuses more than about 16 requests at once (HTTP 429)
   bench_requests_per_level: 64

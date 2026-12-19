@@ -24,6 +24,14 @@ def status_of(d):
     return (s.get("status") if isinstance(s, dict) else s) or "UNKNOWN"
 
 
+def check_extra(extra):
+    """Extra create fields must not touch anything that protects the budget."""
+    clash = {k for k in extra or {} if k in ("deploymentName", "modelName", "engine", "deviceConfigs", "replicas",
+                                             "modelAccessKey", "contextLengthOverride") or "scal" in k.lower()}
+    if clash:
+        raise SystemExit(f"parasail.create_extra must not set {sorted(clash)}")
+
+
 class Control:
     def __init__(self, base, key=None):
         self.base = base.rstrip("/")
@@ -47,7 +55,8 @@ class Control:
     def devices(self, model, access_key=None, engine="VLLM"):
         return self._model_query("/dedicated/devices", model, access_key, engine)
 
-    def create(self, name, model, device_cfg, auto_pause_minutes, access_key=None, engine="VLLM", context_length=None):
+    def create(self, name, model, device_cfg, auto_pause_minutes, access_key=None, engine="VLLM", context_length=None,
+               extra=None):
         body = {"deploymentName": name, "modelName": model, "engine": engine, "deviceConfigs": [device_cfg],
                 "replicas": 1, "scaleDownPolicy": "TIMER",            # Parasail itself pauses it, whatever happens here
                 "scaleDownThreshold": int(auto_pause_minutes * 60_000)}
@@ -55,6 +64,8 @@ class Control:
             body["modelAccessKey"] = access_key
         if context_length:
             body["contextLengthOverride"] = context_length
+        check_extra(extra)
+        body.update(extra or {})
         return self._req("POST", "/dedicated/deployments", json=body)
 
     def get(self, dep_id):

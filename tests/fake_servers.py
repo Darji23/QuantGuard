@@ -61,7 +61,9 @@ async def create(req):
     assert body["scaleDownPolicy"] == "TIMER" and 0 < body["scaleDownThreshold"] <= 3_600_000
     assert re.fullmatch(r"[a-z0-9-]+", body["deploymentName"]) and body["replicas"] == 1
     STATE.update(polls=0, status="STARTING", created=STATE["created"] + 1)
-    return web.json_response({"id": 42, "status": {"status": "STARTING"}, "externalAlias": "qg"})
+    return web.json_response({"id": 42, "status": {"status": "STARTING"}, "externalAlias": "qg", "accountName": "acct-x",
+                              "creatorEmail": "owner@example.com", "creatorUsername": "Some Owner", **{
+                                  k: v for k, v in body.items() if k == "limitField"}})
 
 
 async def get_dep(_):
